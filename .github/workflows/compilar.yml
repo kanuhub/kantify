@@ -1,4 +1,5 @@
-# Compila Mystify para Windows en cada cambio de la rama main.
+# Compila Mystify para Windows en cada cambio de main y publica un release
+# cuando la primera versión anotada en CAMBIOS.md todavía no existe.
 name: Compilar
 
 on:
@@ -27,3 +28,32 @@ jobs:
           name: Mystify-windows
           path: target/release/Mystify.exe
           if-no-files-found: error
+
+  publicar:
+    if: github.ref == 'refs/heads/main'
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Mystify-windows
+          path: archivos
+      - name: Publicar release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^## \(v[0-9][0-9.]*\).*/\1/p' CAMBIOS.md | head -1)
+          if [ -z "$version" ]; then
+            echo "::error::CAMBIOS.md no tiene un encabezado como '## v1.0.0'"
+            exit 1
+          fi
+          if [ -n "$(git ls-remote origin "refs/tags/$version")" ]; then
+            echo "$version ya existe; no se publica otra vez."
+            exit 0
+          fi
+          awk -v v="$version" '$1=="##"{p=($2==v); next} p' CAMBIOS.md > notas.md
+          gh release create "$version" archivos/Mystify.exe \
+            --target "$GITHUB_SHA" --title "Kantify $version" --notes-file notas.md
