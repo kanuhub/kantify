@@ -1,0 +1,126 @@
+name: Unir Mystify 0.9.1
+on:
+  push:
+    branches: [ia/temporal-unir]
+permissions:
+  contents: write
+jobs:
+  unir:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Unir y subir a ia/claude-mystify-0.9.1
+        run: |
+          cat > /tmp/unir.py <<'FIN'
+          import re, json, glob, subprocess
+
+          def git(*a):
+              subprocess.run(["git", *a], check=False)
+
+          def rd(f):
+              return open(f, encoding="utf-8").read()
+
+          def wr(f, s):
+              open(f, "w", encoding="utf-8", newline="\n").write(s)
+
+          def rep(s, a, b):
+              assert a in s, a
+              return s.replace(a, b)
+
+          P = "crates/mystify/src/"
+          git("-c", "user.name=github-actions", "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com", "-c", "merge.conflictstyle=merge", "merge", "--no-commit", "--no-ff", "v0.9.1")
+          rs = ["Cargo.toml"] + [P + f for f in ("css.rs", "lab/walk.rs", "pages.rs", "shell.rs", "skin.rs", "spotify.rs", "settings.rs")]
+          git("checkout", "--conflict=diff3", "--", *rs)
+
+          M = re.compile(r"^<<<<<<< [^\n]*\n(.*?)^\|\|\|\|\|\|\| [^\n]*\n(.*?)^=======\n(.*?)^>>>>>>> [^\n]*\n", re.S | re.M)
+
+          def fix(f, fns):
+              s = rd(f)
+              assert len(M.findall(s)) == len(fns), f
+              it = iter(fns)
+              wr(f, M.sub(lambda m: next(it)(m[1], m[3]), s))
+
+          ours = lambda a, b: a
+          theirs = lambda a, b: b
+          fix("Cargo.toml", [lambda a, b: 'version = "1.2.0"\n'])
+          fix(P + "css.rs", [lambda a, b: b.replace("/// Whether the Spotify version of the interface is drawn.\n", "") + a])
+          fix(P + "lab/walk.rs", [lambda a, b: a + b, theirs])
+          fix(P + "pages.rs", [lambda a, b: a.replace("Color::white(if flat", "tone(if flat")])
+          fix(P + "shell.rs", [lambda a, b: a.replace("Color::WHITE }).fade(h * 0.8)", "tone(1.) }).fade(h * 0.8)")])
+
+          def choices(a, b):
+              b = rep(b, "const LAYOUTS: [Self; 2] = [Self::Layout(Skin::ALL[0].0), Self::Layout(Skin::ALL[1].0)];",
+                      "const LAYOUTS: [Self; 3] = [Self::Layout(Skin::ALL[0].0), Self::Layout(Skin::ALL[1].0), Self::Layout(Skin::ALL[2].0)];")
+              return rep(b, "pub const ALL: [Self; 3] = [Self::LAYOUTS[0], Self::LAYOUTS[1], Self::Themes];",
+                         "pub const ALL: [Self; 4] = [Self::LAYOUTS[0], Self::LAYOUTS[1], Self::LAYOUTS[2], Self::Themes];")
+
+          def what(a, b):
+              k = 'tr("Blurred glass over the artwork."),\n'
+              return rep(b, k, k + '                    Skin::Terminal => tr("Framed panels, monospace text and your own color."),\n')
+
+          fix(P + "skin.rs", [choices, theirs, what])
+          wr(P + "skin.rs", rep(rd(P + "skin.rs"), "cards_height(w, 2)", "cards_height(w, 3)"))
+          fix(P + "spotify.rs", [
+              lambda a, b: rep(b, "(strip + TOP + BAR, s.bottom() - gap) } else { (strip + TOP, s.bottom() - BAR) }",
+                               "(strip + top_h + bar_h, s.bottom() - gap) } else { (strip + top_h, s.bottom() - bar_h) }"),
+              lambda a, b: rep(b, "lerp(top, strip + gap, expand)", "lerp(top, below + gap, expand)"),
+          ])
+          fix(P + "settings.rs", [lambda a, b: "                if css::terminal() {\n                    ui.space(4.);\n                    this.terminal_colors(ui);\n                }\n" + b])
+
+          T = re.compile(r"^<<<<<<< [^\n]*\n(.*?)^=======\n(.*?)^>>>>>>> [^\n]*\n", re.S | re.M)
+
+          def both(m):
+              a, b = m[1], m[2]
+              keys = [l.split('":')[0] for l in a.splitlines()]
+              return a + "".join(l + "\n" for l in b.replace("Mystify", "Kantify").splitlines() if l.split('":')[0] not in keys)
+
+          PHRASES = ["To make a theme of your own, switch to the Mystify layout.",
+                     "Theme copied. Others paste it into Mystify with Ctrl+V."]
+          for f in glob.glob(P + "i18n/*.json"):
+              s = T.sub(both, rd(f))
+              lines = s.split("\n")
+              for i, l in enumerate(lines):
+                  if any(p in l for p in PHRASES):
+                      lines[i] = l.replace("Mystify", "Kantify")
+              s = "\n".join(lines)
+              json.loads(s)
+              wr(f, s)
+
+          for f in glob.glob(P + "**/*.rs", recursive=True):
+              s = rd(f)
+              n = s
+              for p in PHRASES:
+                  n = n.replace(p, p.replace("Mystify", "Kantify"))
+              if n != s:
+                  wr(f, n)
+
+          git("checkout", "--theirs", "--", "Cargo.lock", "RELEASE_NOTES.md")
+          wr("Cargo.lock", re.sub(r'(name = "mystify[a-z-]*"\nversion = )"0\.9\.1"', r'\1"1.2.0"', rd("Cargo.lock")))
+          wr("RELEASE_NOTES.md", re.sub(r"\A[^\n]*", "# Kantify 1.2.0", rd("RELEASE_NOTES.md")))
+
+          notes = """## v1.2.0
+
+          ### Adiciones
+          - Vista ampliada de carátulas, con zoom hasta 300 % y arrastre.
+          - Varias líneas de letra activas a la vez (duetos y voces superpuestas).
+          - Ecualizador rápido y visualizador de audio en pantalla completa.
+          - Galería de temas y demás novedades de Mystify 0.9.0 y 0.9.1.
+
+          """
+          s = rd("CAMBIOS.md")
+          i = s.index("## v1.1.0")
+          wr("CAMBIOS.md", s[:i] + notes + s[i:])
+
+          left = subprocess.run(["git", "grep", "-lE", "^(<<<<<<<|>>>>>>>) "], capture_output=True, text=True).stdout
+          assert not left, left
+          git("add", "-u")
+          FIN
+          git checkout -B ia/claude-mystify-0.9.1
+          git fetch https://github.com/Angelydapeely56/Mystify.git refs/tags/v0.9.1:refs/tags/v0.9.1
+          python3 /tmp/unir.py
+          test "$(git write-tree)" = "cb8d9c8358a56ee95c7b9a21d9bf065f393f9096"
+          git -c user.name=github-actions -c "user.email=41898282+github-actions[bot]@users.noreply.github.com" commit -m "Unir Mystify 0.9.1 en Kantify 1.2.0"
+          git push origin ia/claude-mystify-0.9.1
