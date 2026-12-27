@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
-const RELEASES_API: &str = "https://api.github.com/repos/Angelydapeely56/Mystify/releases/latest";
+const RELEASES_API: &str = "https://api.github.com/repos/kanuhub/kantify/releases/latest";
 const MAX_UPDATE_BYTES: u64 = 400 * 1024 * 1024;
 
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -68,7 +68,7 @@ fn checksum_from_sums(text: &str, asset: &str) -> Option<String> {
 
 #[cfg(target_os = "windows")]
 fn asset_name(version: &str) -> String {
-    format!("Mystify-{version}-Portable.exe")
+    format!("Kantify-{version}-Portable.exe")
 }
 
 /// `APPIMAGE` is inherited, so it can belong to the program that started us.
@@ -87,25 +87,25 @@ fn appimage_of(exe: &Path, appimage: PathBuf, appdir: &Path) -> Option<PathBuf> 
 #[cfg(target_os = "linux")]
 fn asset_name(version: &str) -> String {
     if own_appimage().is_some() {
-        format!("Mystify-{version}-x86_64.AppImage")
+        format!("Kantify-{version}-x86_64.AppImage")
     } else {
-        format!("Mystify-{version}-linux-x86_64")
+        format!("Kantify-{version}-linux-x86_64")
     }
 }
 
 #[cfg(target_os = "macos")]
 fn asset_name(version: &str) -> String {
-    format!("Mystify-{version}-macos-universal.zip")
+    format!("Kantify-{version}-macos-universal.zip")
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
 fn asset_name(version: &str) -> String {
-    format!("Mystify-{version}-linux-x86_64")
+    format!("Kantify-{version}-linux-x86_64")
 }
 
 fn http_client(seconds: u64) -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::ClientBuilder::from(mystify_core::proxy::client_builder())
-        .user_agent(format!("Mystify/{CURRENT_VERSION}"))
+        .user_agent(format!("Kantify/{CURRENT_VERSION}"))
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(seconds))
         .build()
@@ -332,7 +332,7 @@ fn finalize_update(_r: &UpdateRelease, part: &Path) -> Result<(PathBuf, PathBuf,
         "{}.{}.update",
         exe.file_name()
             .and_then(|s| s.to_str())
-            .unwrap_or("Mystify.exe"),
+            .unwrap_or("Kantify.exe"),
         unique_suffix()
     ));
     if fs::rename(part, &stage).is_err() {
@@ -354,7 +354,7 @@ fn finalize_update(_r: &UpdateRelease, part: &Path) -> Result<(PathBuf, PathBuf,
     {
         (exe.clone(), false)
     } else {
-        (update_dir().join("Mystify"), true)
+        (update_dir().join("Kantify"), true)
     };
     let parent = target
         .parent()
@@ -366,7 +366,7 @@ fn finalize_update(_r: &UpdateRelease, part: &Path) -> Result<(PathBuf, PathBuf,
         target
             .file_name()
             .and_then(|s| s.to_str())
-            .unwrap_or("Mystify"),
+            .unwrap_or("Kantify"),
         unique_suffix()
     ));
     if fs::rename(part, &stage).is_err() {
@@ -385,7 +385,7 @@ fn mac_app_bundle() -> Result<PathBuf, String> {
             return Ok(ancestor.to_path_buf());
         }
     }
-    Err("Mystify is not running from a .app bundle".into())
+    Err("Kantify is not running from a .app bundle".into())
 }
 
 #[cfg(any(target_os = "macos", all(test, unix)))]
@@ -455,9 +455,9 @@ fn finalize_update(r: &UpdateRelease, part: &Path) -> Result<StagedInstall, Stri
     let Some(found) = app else {
         let _ = fs::remove_dir_all(&extract);
         let _ = fs::remove_file(part);
-        return Err(tr("Update archive has no Mystify.app").into());
+        return Err(tr("Update archive has no Kantify.app").into());
     };
-    let new_app = work.join(format!("Mystify-{}.app", r.version));
+    let new_app = work.join(format!("Kantify-{}.app", r.version));
     if new_app.exists() {
         let _ = fs::remove_dir_all(&new_app);
     }
@@ -471,7 +471,7 @@ fn finalize_update(r: &UpdateRelease, part: &Path) -> Result<StagedInstall, Stri
         current
     } else {
         let home = std::env::var("HOME").map_err(|_| "HOME is not set")?;
-        let fallback = PathBuf::from(home).join("Applications").join("Mystify.app");
+        let fallback = PathBuf::from(home).join("Applications").join("Kantify.app");
         fs::create_dir_all(fallback.parent().unwrap_or(Path::new("/Applications")))
             .map_err(|e| format!("Applications folder: {e}"))?;
         fallback
@@ -566,9 +566,9 @@ fn write_user_desktop(exe: &Path) {
     }
     let exec = exe.to_string_lossy().replace('"', "\\\"");
     let text = format!(
-        "[Desktop Entry]\nType=Application\nName=Mystify\nComment=Independent Spotify client\nExec=\"{exec}\"\nIcon=mystify\nTerminal=false\nCategories=AudioVideo;Audio;Player;\n"
+        "[Desktop Entry]\nType=Application\nName=Kantify\nComment=Independent Spotify client\nExec=\"{exec}\"\nIcon=kantify\nTerminal=false\nCategories=AudioVideo;Audio;Player;\n"
     );
-    let _ = fs::write(dir.join("mystify.desktop"), text);
+    let _ = fs::write(dir.join("kantify.desktop"), text);
 }
 
 fn prune_previous() {
@@ -641,7 +641,7 @@ impl StagedUpdate {
                     target
                         .file_name()
                         .and_then(|s| s.to_str())
-                        .unwrap_or("Mystify"),
+                        .unwrap_or("Kantify"),
                     unique_suffix()
                 ));
                 if target.exists() {
@@ -769,7 +769,7 @@ impl Updater {
         }
         if let Some(release) = self.available.clone() {
             self.status = tf(
-                "Update available: Mystify {version}",
+                "Update available: Kantify {version}",
                 &[("version", &release.version)],
             );
             self.offer = Some(release);
@@ -820,7 +820,7 @@ impl Updater {
             return;
         };
         self.status = tf(
-            "Update available: Mystify {version}",
+            "Update available: Kantify {version}",
             &[("version", &release.version)],
         );
         self.offer = Some(release);
@@ -864,7 +864,7 @@ impl Updater {
         if let Some(r) = self.offer.as_ref().or(self.available.as_ref()) {
             if self.closing_at.is_none() || self.offer.is_none() {
                 return tf(
-                    "Update available: Mystify {version}",
+                    "Update available: Kantify {version}",
                     &[("version", &r.version)],
                 );
             }
@@ -927,7 +927,7 @@ impl Updater {
                     match result {
                         Ok(Ok(Some(release))) => {
                             self.status = tf(
-                                "Update available: Mystify {version}",
+                                "Update available: Kantify {version}",
                                 &[("version", &release.version)],
                             );
                             self.available = Some(release.clone());
@@ -1081,14 +1081,14 @@ impl Updater {
                     )
                 } else if ready {
                     tf(
-                        "Mystify {version}  ·  Download complete",
+                        "Kantify {version}  ·  Download complete",
                         &[("version", &release.version)],
                     )
                 } else if failed {
                     self.status.clone()
                 } else {
                     tf(
-                        "Mystify {version}  ·  {size} MB",
+                        "Kantify {version}  ·  {size} MB",
                         &[
                             ("version", &release.version),
                             ("size", &format!("{:.1}", release.size as f64 / 1_000_000.)),
@@ -1552,7 +1552,7 @@ impl News {
                 let a = ui.available();
                 welcome_header(
                     ui,
-                    tr("Mystify updated"),
+                    tr("Kantify updated"),
                     &tf("What’s new in {version}", &[("version", CURRENT_VERSION)]),
                     t,
                     false,
@@ -1636,9 +1636,9 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "queries Mystify's public GitHub release metadata"]
+    #[ignore = "queries Kantify's public GitHub release metadata"]
     fn check_public_release() {
-        let latest = fetch_latest().expect("query Mystify releases");
+        let latest = fetch_latest().expect("query Kantify releases");
         if let Some(release) = latest {
             assert!(version_newer(&release.version, CURRENT_VERSION));
             assert_eq!(release.asset, asset_name(&release.version));
@@ -1665,7 +1665,7 @@ mod tests {
         assert!(!pending_news(&dir, CURRENT_VERSION));
         fs::remove_dir_all(dir).unwrap();
         // The release workflow asks for the same.
-        assert_eq!(include_str!("../../../RELEASE_NOTES.md").lines().next(), Some(&*format!("# Mystify {CURRENT_VERSION}")));
+        assert_eq!(include_str!("../../../RELEASE_NOTES.md").lines().next(), Some(&*format!("# Kantify {CURRENT_VERSION}")));
         assert!((1..=3).contains(&highlights().count()));
         let full = changelog_items();
         assert!(full.len() >= highlights().count());
@@ -1675,7 +1675,7 @@ mod tests {
     #[test]
     fn changelog_keeps_nested_details_and_cleans_headers() {
         let md = "\
-# Mystify 0.6.11
+# Kantify 0.6.11
 
 ## What's new
 
@@ -1732,11 +1732,11 @@ mod tests {
     fn parses_sha256sums() {
         let h = "a".repeat(64);
         let text = format!(
-            "{h}  Mystify-0.2.0-windows-x86_64.exe\n{}  *other.zip\n",
+            "{h}  Kantify-0.2.0-windows-x86_64.exe\n{}  *other.zip\n",
             "b".repeat(64)
         );
         assert_eq!(
-            checksum_from_sums(&text, "Mystify-0.2.0-windows-x86_64.exe").as_deref(),
+            checksum_from_sums(&text, "Kantify-0.2.0-windows-x86_64.exe").as_deref(),
             Some(h.as_str())
         );
         assert_eq!(checksum_from_sums(&text, "other.zip"), Some("b".repeat(64)));
@@ -1751,8 +1751,8 @@ mod tests {
         let (mount, other) = (dir.join("mount"), dir.join("other"));
         fs::create_dir_all(&mount).unwrap();
         fs::create_dir_all(&other).unwrap();
-        let exe = mount.canonicalize().unwrap().join("usr/bin/Mystify");
-        let app = dir.join("Mystify.AppImage");
+        let exe = mount.canonicalize().unwrap().join("usr/bin/Kantify");
+        let app = dir.join("Kantify.AppImage");
         assert_eq!(appimage_of(&exe, app.clone(), &mount), Some(app.clone()));
         assert_eq!(appimage_of(&exe, app.clone(), &other), None);
         assert_eq!(appimage_of(&exe, app.clone(), Path::new("/")), None);
@@ -1764,8 +1764,8 @@ mod tests {
     fn backups_of_other_programs_stay() {
         let dir = std::env::temp_dir().join(format!("mystify-backups-{}", unique_suffix()));
         fs::create_dir_all(&dir).unwrap();
-        let app = dir.join("Mystify.AppImage");
-        let old = dir.join("Mystify.AppImage.123.previous");
+        let app = dir.join("Kantify.AppImage");
+        let old = dir.join("Kantify.AppImage.123.previous");
         let foreign = dir.join("Editor.AppImage.123.previous");
         for path in [&app, &old, &foreign] {
             fs::write(path, "x").unwrap();
@@ -1787,8 +1787,8 @@ mod tests {
     fn run_mac_helper(new: bool, old: bool, block_move: bool) -> (Option<String>, bool, usize) {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("mystify it's-{}", unique_suffix()));
-        let app = dir.join("Applications").join("Mystify.app");
-        let staged = dir.join("Mystify-9.app");
+        let app = dir.join("Applications").join("Kantify.app");
+        let staged = dir.join("Kantify-9.app");
         let helper = dir.join("helper");
         let bin = dir.join("bin");
         for d in [&helper, &bin] {
@@ -1812,7 +1812,7 @@ mod tests {
             // Moving the new app into place fails, everything else works.
             tool(
                 "mv",
-                "#!/bin/sh\ncase \"$1\" in *Mystify-9.app) exit 1;; esac\nexec /bin/mv \"$@\"\n"
+                "#!/bin/sh\ncase \"$1\" in *Kantify-9.app) exit 1;; esac\nexec /bin/mv \"$@\"\n"
                     .into(),
             );
         }

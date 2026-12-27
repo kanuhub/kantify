@@ -212,7 +212,7 @@ impl Desk {
                     state(
                         ui,
                         Icon::Search,
-                        tr("Search Mystify"),
+                        tr("Search Kantify"),
                         tr("Type in the search bar above to find songs, artists, albums, or playlists"),
                         None,
                     );
@@ -1176,6 +1176,9 @@ impl Desk {
             return;
         }
         ui.space(16.);
+        if id.is_empty() && css::terminal() {
+            terminal::banner(ui);
+        }
         if id.is_empty() {
             self.releases_seen();
         }
@@ -1248,11 +1251,11 @@ impl Desk {
             if n > 0 {
                 ui.space(20.);
             }
-            let cols = columns(ui);
+            let cols = if css::terminal() && ui.available_width() > 700. { 4 } else { columns(ui) };
             let n = s.cards.len();
             let n = if n > cols { n - n % cols } else { n };
-            let cells_h = if css::spotify() { 58. } else { ENTRY };
-            for (i, b) in cells(ui, n, cols, vec2(12., 8.), cells_h) {
+            let (cells_h, between) = if css::terminal() { (44., 8.) } else if css::spotify() { (58., 12.) } else { (ENTRY, 12.) };
+            for (i, b) in cells(ui, n, cols, vec2(between, 8.), cells_h) {
                 let c = &s.cards[i];
                 self.entry(ui, first + i, b, c, self.audio.is_context_active(&c.uri))
             }
@@ -1844,19 +1847,21 @@ impl Desk {
         let flat = css::spotify();
         let art = if flat { sub(b, 0., 0., b.height(), b.height()) } else { sub(b, 4., 4., ENTRY - 8., ENTRY - 8.) };
         self.card(ui, ("entry", n, &c.uri), b, c, self.card_target(c), (art, false), |d, ui, r, h| {
-            ui.painter().fill(b, if flat { 4. } else { 10. }, Color::white(if flat { 0.1 + 0.1 * h } else { 0.07 + 0.06 * h }));
+            let terminal = css::terminal();
+            let back = if terminal { spotify::raised_color().lerp(spotify::hover_color(), h) } else { Color::white(if flat { 0.1 + 0.1 * h } else { 0.07 + 0.06 * h }) };
+            ui.painter().fill(b, if terminal { 0. } else if flat { 4. } else { 10. }, back);
             // Square for artists too, so a grid of these keeps one left edge.
             d.cover(ui, art, &c.art, false, fallback(c));
             let w = b.width() - 82. - 44. * h.max(on as u8 as f32);
             // In the history a song and its album may lie side by side.
             let line = !flat || matches!(d.route, Route::Recents(_));
-            let (x, y, weight) = (if flat { 76. } else { 72. }, if line { 10. } else { 21. }, if flat { Weight::Bold } else { Weight::Semibold });
+            let (x, y, weight) = (if terminal { b.height() + 11. } else if flat { 76. } else { 72. }, if !line { if terminal { b.height() * 0.5 - 11. } else { 21. } } else if terminal { 2. } else { 10. }, if flat { Weight::Bold } else { Weight::Semibold });
             let w = w + 72. - x;
             text(ui, sub(b, x, y, w, 22.), item_title(&c.uri, &c.title), if flat { 12.5 } else { 15. }, weight, if on { accent_color() } else { WHITE });
             if line {
-                text(ui, sub(b, x, 33., w, 19.), &i18n::subtitle(&strip_html(&c.subtitle)), if flat { 11.5 } else { 13. }, Weight::Regular, MUTED)
+                text(ui, sub(b, x, if terminal { 23. } else { 33. }, w, 19.), &i18n::subtitle(&strip_html(&c.subtitle)), if flat { 11.5 } else { 13. }, Weight::Regular, MUTED)
             }
-            let a = sub(b, b.width() - 48., 14., 36., 36.);
+            let a = if terminal { sub(b, b.width() - 44., (b.height() - 36.) * 0.5, 36., 36.) } else { sub(b, b.width() - 48., 14., 36., 36.) };
             if on && h < 0.99 {
                 let old = ui.opacity;
                 ui.opacity *= 1. - h;

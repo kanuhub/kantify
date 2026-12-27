@@ -130,13 +130,49 @@ impl CustomTheme {
             ..Default::default()
         }
     }
+    /// Colors of the terminal look, tinted with the color the listener picked.
+    fn terminal(accent: u32) -> Self {
+        let gray = |hex| Some(Color::hex(hex));
+        let (accent, clear) = (Color::hex(accent), Some(Color::TRANSPARENT));
+        let (bg, square) = (gray(0x0f0f0f), Some(0.));
+        let tint = |k: f32| Some(Color::hex(0x121212).lerp(accent, k));
+        Self {
+            bg_top: bg,
+            bg_bottom: bg,
+            bg_glow: clear,
+            accent: Some(accent),
+            text: gray(0xd4d3c9),
+            muted: gray(0x8a8a84),
+            faint: gray(0x5c5c5c),
+            ink: bg,
+            button_bg: tint(0.07),
+            button_hover_bg: tint(0.24),
+            button_border: clear,
+            button_active_bg: gray(0xcdccc2),
+            button_active_color: bg,
+            play_bg: clear,
+            play_color: gray(0x8a8a84),
+            icon_hover_bg: Some(accent.fade(0.22)),
+            surface_bg: tint(0.04),
+            surface_border: clear,
+            panel: bg,
+            raised: tint(0.07),
+            hover: tint(0.2),
+            popup: gray(0x181818),
+            panel_radius: square,
+            card_radius: square,
+            button_radius: square,
+            cover_radius: square,
+            ..Default::default()
+        }
+    }
     /// A theme that names only a few colors gets the others from them.
     fn completed(self, skin: Skin) -> Self {
         let ink = self.ink.or(self.bg_bottom);
         let shared = Self { ink, play_bg: self.accent, play_color: ink, ..Default::default() };
         let rest = match skin {
             Skin::Glass => shared,
-            Skin::Spotify => Self {
+            Skin::Spotify | Skin::Terminal => Self {
                 button_bg: self.raised,
                 button_hover_bg: self.hover,
                 button_active_bg: self.text,
@@ -167,6 +203,7 @@ thread_local! {
     /// What the listener's own file says, without the colors of the version below it.
     static OWN: Cell<CustomTheme> = Cell::new(CustomTheme::default());
     static SKIN: Cell<Skin> = const { Cell::new(Skin::Glass) };
+    static TERMINAL_ACCENT: Cell<u32> = const { Cell::new(crate::terminal::ACCENT) };
     static BASE: Cell<Base> = const { Cell::new(Base::Plain) };
     /// Colors set by extensions.
     static ADDED: Cell<CustomTheme> = Cell::new(CustomTheme::default());
@@ -179,15 +216,28 @@ pub fn active() -> CustomTheme {
 pub fn set_active(theme: CustomTheme) {
     OWN.set(theme);
     let mut theme = ADDED.get().over(theme).over(BASE.get().colors(SKIN.get()));
-    if spotify() {
+    if terminal() {
+        theme = theme.over(CustomTheme::terminal(TERMINAL_ACCENT.get()))
+    } else if spotify() {
         theme = theme.over(CustomTheme::spotify())
     }
     ACTIVE_THEME.with(|cell| *cell.borrow_mut() = theme);
 }
 
-/// Whether the Spotify version of the interface is drawn.
+/// Whether the flat layout is drawn, in Spotify's look or the terminal's.
 pub fn spotify() -> bool {
-    SKIN.get() == Skin::Spotify
+    matches!(SKIN.get(), Skin::Spotify | Skin::Terminal)
+}
+
+pub fn terminal() -> bool {
+    SKIN.get() == Skin::Terminal
+}
+
+pub fn set_terminal_accent(accent: Option<u32>) {
+    let accent = accent.unwrap_or(crate::terminal::ACCENT);
+    if TERMINAL_ACCENT.replace(accent) != accent {
+        set_active(OWN.get())
+    }
 }
 
 pub fn set_skin(skin: Skin) {
@@ -225,7 +275,7 @@ pub fn default_css_path() -> PathBuf {
     user_data::data_dir().join("custom.css")
 }
 
-const TEMPLATE_CSS: &str = r#"/* Mystify Custom CSS — changes apply immediately (hot-reload)
+const TEMPLATE_CSS: &str = r#"/* Kantify Custom CSS — changes apply immediately (hot-reload)
  *
  * Examples:
  *

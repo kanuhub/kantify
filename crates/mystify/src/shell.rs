@@ -536,7 +536,7 @@ impl Desk {
             Panel::new("finder", field).padding(4.).corner(Corner::Capsule).show(ctx, |ui| {
                 let opacity = ui.opacity;
                 ui.opacity = opacity * lang_alpha;
-                self.search_box(ui, field.width() - 8., tr("Search Mystify"));
+                self.search_box(ui, field.width() - 8., tr("Search Kantify"));
                 ui.opacity = opacity;
             });
         }
@@ -1267,7 +1267,7 @@ impl Desk {
         };
         self.cover(ui, a, &art, true, Icon::User);
         let on = self.route == Route::Settings;
-        ui.painter().stroke(a.expand(2.), Corner::Capsule, 1.5, Color::white(h * 0.8).lerp(accent_color(), on as u8 as f32));
+        ui.painter().stroke(a.expand(2.), Corner::Capsule, 1.5, (if css::terminal() { accent_color() } else { Color::WHITE }).fade(h * 0.8).lerp(accent_color(), on as u8 as f32));
         if r.hovered && self.v.rail {
             beside(ui, r.id, a, tr("Profile and settings"))
         } else if r.hovered {

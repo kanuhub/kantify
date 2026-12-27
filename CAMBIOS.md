@@ -2,6 +2,20 @@
 
 La versión más nueva va arriba. Su texto es la descripción del release.
 
+## v1.1.0
+
+### Cambios
+- Barra de reproducción del tema Terminal sin portada ni datos de audio, con la canción y el artista en dos líneas.
+- La app ahora se llama Kantify y usa sus propios datos, aparte de Mystify.
+- Logo nuevo.
+- Barra superior unida a los botones de la ventana.
+- Realces al pasar el mouse con el color del tema, sin los tonos amarillentos.
+- Las actualizaciones se buscan en el repositorio de Kantify.
+
+### Adiciones
+- Tema Terminal en Apariencia, con ocho colores a elegir: paneles con borde y título, letra monoespaciada y logo en texto.
+- El release incluye instalador, versión portable y sumas de comprobación.
+
 ## v1.0.0
 
 ### Adiciones

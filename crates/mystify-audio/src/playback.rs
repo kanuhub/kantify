@@ -903,7 +903,7 @@ impl Player {
             id,
             eq,
             1.,
-            "Mystify",
+            "Kantify",
         )
     }
 
@@ -1042,7 +1042,7 @@ impl Player {
             id,
             eq,
             1.,
-            "Mystify",
+            "Kantify",
         )
     }
 
@@ -1066,7 +1066,7 @@ impl Player {
         eq: Arc<EqShared>,
         initial_volume: f32,
     ) -> Result<Self, String> {
-        Self::open_decoder(reader, duration_ms, id, eq, initial_volume, "Mystify Mix", false)
+        Self::open_decoder(reader, duration_ms, id, eq, initial_volume, "Kantify Mix", false)
     }
 
     fn open_decoder(

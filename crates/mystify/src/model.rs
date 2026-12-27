@@ -368,9 +368,11 @@ pub enum Skin {
     #[default]
     Glass,
     Spotify,
+    /// The flat layout with framed panels and a monospace font.
+    Terminal,
 }
 impl Skin {
-    pub const ALL: [(Self, &'static str); 2] = [(Self::Spotify, "Mystify"), (Self::Glass, "Liquid Glass")];
+    pub const ALL: [(Self, &'static str); 3] = [(Self::Spotify, "Kantify"), (Self::Glass, "Liquid Glass"), (Self::Terminal, "Terminal")];
 }
 /// How the line that is being sung lights up.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -662,6 +664,8 @@ pub struct Extras {
     pub skin: Option<Skin>,
     /// Id of a theme in [`themes::PRESETS`]. Empty for the colors of the version itself.
     pub theme: String,
+    /// The color of the terminal look. `None` for its usual teal.
+    pub terminal_accent: Option<u32>,
     pub custom_colors: themes::Palette,
     /// The extensions that are on.
     pub extensions: Vec<extensions::Enabled>,
@@ -715,7 +719,7 @@ pub struct Extras {
     /// One-time migration so existing installs switch from the legacy tray default to Quit.
     #[serde(default)]
     pub close_behavior_v2: bool,
-    /// Local custom background image path inside `data_dir()/covers` (works in both Liquid Glass and Mystify skins).
+    /// Local custom background image path inside `data_dir()/covers` (works in both Liquid Glass and Kantify skins).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_background: Option<String>,
     /// Readability dim overlay strength (0..=85%) applied over the custom background image.
@@ -1062,7 +1066,7 @@ pub struct View {
     pub proxy: proxy::Form,
     /// The proxy changed, so the session has to be built again.
     pub reconnect: bool,
-    /// Settings asked for it. `Mystify::update` has the window and the timings it needs.
+    /// Settings asked for it. `Kantify::update` has the window and the timings it needs.
     pub copy_debug_info: bool,
     pub cache_bytes: Option<u64>,
     pub scanning: bool,

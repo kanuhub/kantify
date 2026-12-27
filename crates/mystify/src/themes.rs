@@ -87,7 +87,7 @@ impl Preset {
                 bg_glow: Some(Color::hex(self.accent).fade(0.2)),
                 ..shared
             },
-            Skin::Spotify => CustomTheme {
+            Skin::Spotify | Skin::Terminal => CustomTheme {
                 bg_top: c(self.base),
                 bg_bottom: c(self.base),
                 button_bg: c(self.raised),
@@ -408,7 +408,7 @@ mod tests {
         let mut ctx = Context::new();
         ctx.text.add_font(other);
         add_fonts(&mut ctx);
-        for text in ["Воспроизвести", "Запускать Mystify при входе в Windows", "Ой\u{301}, «ёж»…"] {
+        for text in ["Воспроизвести", "Запускать Kantify при входе в Windows", "Ой\u{301}, «ёж»…"] {
             let regular = ctx.measure(text, 15., Weight::Regular);
             assert_eq!(ctx.measure(text, 15., Weight::Medium), regular, "{text}");
         }

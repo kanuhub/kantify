@@ -30,6 +30,21 @@ fn preview(ui: &mut Ui, a: Rect, skin: Skin) {
             p.fill(at(48., 50.7, 3.6, 3.6), Corner::Capsule, Color::WHITE);
             p.fill(at(3., 51., 6., 6.), 1.5, Color::hex(0x8fb4e8));
         }
+        Skin::Terminal => {
+            let (edge, teal) = (Color::hex(0x3a3a3a), Color::hex(terminal::ACCENT));
+            p.fill(a, 6., Color::hex(0x0f0f0f));
+            for r in [at(2., 2., 96., 6.), at(2., 10., 10., 39.), at(14., 10., 62., 39.), at(78., 10., 20., 39.)] {
+                p.stroke(r, 1., 1., edge);
+            }
+            p.stroke(at(2., 51., 96., 7.), 1., 1., teal);
+            for n in 0..3 {
+                p.fill(at(18., 14. + n as f32 * 3., 26. - n as f32 * 3., 1.2), 0., teal);
+                p.fill(at(18., 27. + n as f32 * 6., 52., 3.6), 0., Color::hex(0x141b1a));
+            }
+            p.fill(at(81., 14., 14., 14.), 0., line);
+            p.fill(at(4., 55., 50., 1.6), 0., teal);
+            p.fill(at(54., 55., 42., 1.6), 0., teal.fade(0.4));
+        }
         Skin::Glass => {
             let glass = Color::white(0.15);
             p.gradient(a, 6., Color::hex(0x6d55b8), Color::hex(0x1b1a3a), vec2(0.4, 1.));
@@ -49,11 +64,11 @@ fn preview(ui: &mut Ui, a: Rect, skin: Skin) {
 }
 /// How tall [`cards`] are when they get `w`.
 pub fn cards_height(w: f32) -> f32 {
-    ((w - 16.) * 0.5 - 24.) * 0.6 + 102.
+    ((w - 32.) / 3. - 24.) * 0.6 + 102.
 }
-/// Both versions next to each other. Returns the one that was pressed.
+/// The versions next to each other. Returns the one that was pressed.
 pub fn cards(ui: &mut Ui, a: Rect, on: Option<Skin>) -> Option<Skin> {
-    let w = (a.width() - 16.) * 0.5;
+    let w = (a.width() - 32.) / 3.;
     let mut picked = None;
     for (n, (skin, name)) in Skin::ALL.into_iter().enumerate() {
         let b = sub(a, n as f32 * (w + 16.), 0., w, a.height());
@@ -66,6 +81,7 @@ pub fn cards(ui: &mut Ui, a: Rect, on: Option<Skin>) -> Option<Skin> {
         let what = match skin {
             Skin::Spotify => tr("Looks like the desktop app. Lightest on the GPU."),
             Skin::Glass => tr("Blurred glass over the artwork."),
+            Skin::Terminal => tr("Framed panels, monospace text and your own color."),
         };
         text(ui, sub(b, 14., pic.height() + 20., w - 28., 24.), name, 16., Weight::Bold, WHITE);
         let l = clamp(ui, what, 13., Weight::Regular, w - 28., 2);
@@ -83,7 +99,7 @@ pub fn choose(ctx: &mut Context) -> Option<Skin> {
     let h = cards_height(w);
     let area = Rect::from_center_size(s.center(), vec2(w, h + 104.));
     region(ctx, "choose-skin", area, |ui| {
-        center(ui, sub(area, 0., 0., w, 44.), tr("How should Mystify look?"), 32., Weight::Bold, WHITE);
+        center(ui, sub(area, 0., 0., w, 44.), tr("How should Kantify look?"), 32., Weight::Bold, WHITE);
         center(ui, sub(area, 0., 48., w, 24.), tr("You can switch at any time in Settings."), 15., Weight::Regular, MUTED);
         cards(ui, sub(area, 0., 104., w, h), None)
     })
@@ -115,7 +131,7 @@ pub fn store_value(key: &str, value: serde_json::Value) {
 
 impl Desk {
     pub fn set_skin(&mut self, ctx: &mut Context, skin: Skin) {
-        if css::spotify() && skin != Skin::Spotify && self.editing_mix() {
+        if css::spotify() && skin == Skin::Glass && self.editing_mix() {
             self.request_mix_action(mixer::MixAction::ChangeSkin(skin), ctx);
             return;
         }

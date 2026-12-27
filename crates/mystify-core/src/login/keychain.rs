@@ -7,7 +7,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io;
 use zeroize::Zeroizing;
 
-const SERVICE: &str = "com.stopify.Stopify";
+const SERVICE: &str = "com.kanuhub.Kantify";
 #[cfg(not(test))]
 const ACCOUNT: &str = "session-key-v1";
 const AAD: &[u8] = b"stopify-session-keychain-v1";

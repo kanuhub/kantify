@@ -1116,7 +1116,7 @@ impl Link {
             view,
             &cluster,
             &id,
-            Some(tr("Ready · Select Mystify in Spotify on your phone")),
+            Some(tr("Ready · Select Kantify in Spotify on your phone")),
         );
         let (wire_tx, mut wire_rx) = tokio::sync::mpsc::unbounded_channel::<Request>();
         let worker = self.client.clone();
@@ -1175,8 +1175,8 @@ impl Link {
                             last_state = Some(current);
                         }
                         set_status(view, if state.request.is_active {
-                            tr("Connected · Control Mystify from Spotify")
-                        } else { tr("Ready · Select Mystify in Spotify on your phone") });
+                            tr("Connected · Control Kantify from Spotify")
+                        } else { tr("Ready · Select Kantify in Spotify on your phone") });
                     } else {
                         if state.request.is_active && state.request.device.player_state.is_paused
                             && last_check.elapsed() >= Duration::from_secs(60) {
@@ -1665,13 +1665,13 @@ mod tests {
         assert!(cluster
             .device
             .get(&id)
-            .is_some_and(|d| d.name == "Mystify" && d.can_play));
+            .is_some_and(|d| d.name == "Kantify" && d.can_play));
         assert!(cluster.active_device_id != id);
         removed.unwrap();
     }
 
     #[tokio::test]
-    #[ignore = "requires Mystify running with Spotify Connect enabled"]
+    #[ignore = "requires Kantify running with Spotify Connect enabled"]
     async fn live_running_receiver() {
         let prefs: Extras = serde_json::from_slice(
             &std::fs::read(user_data::data_dir().join("interface.json")).unwrap(),
@@ -1697,7 +1697,7 @@ mod tests {
         assert!(
             !desktop.is_offline
                 && desktop.can_play
-                && desktop.name == "Mystify"
+                && desktop.name == "Kantify"
                 && desktop.capabilities.is_controllable
         );
     }

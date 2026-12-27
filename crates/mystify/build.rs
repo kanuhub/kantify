@@ -49,13 +49,13 @@ fn main() {
     let mut res = winresource::WindowsResource::new();
     res.set_language(0x0409);
     res.set_icon(icon.to_str().expect("icon path"));
-    res.set("ProductName", "Mystify");
-    res.set("FileDescription", "Mystify");
-    res.set("OriginalFilename", "Mystify.exe");
-    res.set("InternalName", "Mystify");
-    res.set("CompanyName", "Mystify");
-    res.set("LegalCopyright", "Copyright (c) 2026 Mystify");
-    res.set("Comments", "Mystify - independent Spotify client");
+    res.set("ProductName", "Kantify");
+    res.set("FileDescription", "Kantify");
+    res.set("OriginalFilename", "Kantify.exe");
+    res.set("InternalName", "Kantify");
+    res.set("CompanyName", "Kantify");
+    res.set("LegalCopyright", "Copyright (c) 2026 Mystify; Kantify changes by kanuhub");
+    res.set("Comments", "Kantify - independent Spotify client");
     res.set_manifest(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0" xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">

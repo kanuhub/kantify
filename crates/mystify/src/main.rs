@@ -58,6 +58,7 @@ mod settings;
 mod shell;
 mod sidebar;
 mod skin;
+mod terminal;
 #[cfg(test)]
 mod smoke;
 mod spotify;
@@ -105,7 +106,7 @@ enum Auth {
     Ended,
     Approved(login::StoredSession),
 }
-struct Mystify {
+struct Kantify {
     #[cfg(windows)]
     start_minimized: bool,
     window: Option<Arc<Window>>,
@@ -173,7 +174,7 @@ fn spawn_auth(device: bool, saved: bool) -> (mpsc::Receiver<Auth>, tokio::task::
                 Err(_) => Auth::Start(tr("Connect your Spotify account to get started.")),
             }
         } else {
-            Mystify::pair(&tx).await
+            Kantify::pair(&tx).await
         };
         let _ = tx.send(event);
         tray::wake();
@@ -181,7 +182,7 @@ fn spawn_auth(device: bool, saved: bool) -> (mpsc::Receiver<Auth>, tokio::task::
     (rx, task)
 }
 
-impl Mystify {
+impl Kantify {
     /// Measures the monitor of the window. Returns whether that changes how large things are.
     fn measure_display(&mut self) -> bool {
         let Some(w) = &self.window else { return false };
@@ -571,7 +572,7 @@ impl Mystify {
                     }
                 }
                 Auth::Start(msg) => {
-                    welcome_header(ui, tr("Welcome to Mystify"), msg, t, false);
+                    welcome_header(ui, tr("Welcome to Kantify"), msg, t, false);
                     let retry = !signed_out().exists();
                     center(
                         ui,
@@ -605,7 +606,7 @@ impl Mystify {
                     }
                 }
                 _ => {
-                    welcome_header(ui, tr("Mystify"), tr("Connecting to Spotify…"), t, true);
+                    welcome_header(ui, tr("Kantify"), tr("Connecting to Spotify…"), t, true);
                     ui.in_rect("busy", sub(a, w * 0.5 - 14., 210., 28., 28.), |ui| {
                         ui.spinner();
                     });
@@ -622,7 +623,7 @@ impl Mystify {
         });
     }
 }
-impl Mystify {
+impl Kantify {
     /// The chosen version of the interface. `None` before the first choice.
     fn skin(&self) -> Option<Skin> {
         self.desk.as_ref().map_or(self.stored_skin, |d| d.extra.skin)
@@ -663,17 +664,25 @@ pub fn add_fonts(ctx: &mut Context) {
         }
     }
     ctx.text.set_locale(i18n::current().code());
+    for font in [
+        &include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf")[..],
+        include_bytes!("../../../assets/fonts/JetBrainsMono-Medium.ttf"),
+        include_bytes!("../../../assets/fonts/JetBrainsMono-SemiBold.ttf"),
+        include_bytes!("../../../assets/fonts/JetBrainsMono-Bold.ttf"),
+    ] {
+        ctx.text.add_font(font.to_vec());
+    }
     ctx.text.sans = themes::FONT.into();
     ctx.text.title = themes::TITLE_FONT.into();
     ctx.text.sans_companion = themes::CYRILLIC_FONT.into();
     ctx.text.title_companion = themes::CYRILLIC_TITLE_FONT.into();
 }
 
-impl App for Mystify {
+impl App for Kantify {
     fn zoom(&self) -> f32 {
         if self.mini.active() { return 1.; }
         // Spotify's 100 % is about a step smaller than the glass layout's usual size.
-        let usual = if self.skin() == Some(Skin::Spotify) { USUAL * 0.9 } else { USUAL };
+        let usual = if matches!(self.skin(), Some(Skin::Spotify | Skin::Terminal)) { USUAL * 0.9 } else { USUAL };
         usual
             * self.display.unwrap_or(1.)
             * self
@@ -937,7 +946,9 @@ impl App for Mystify {
             background(ctx, self.glow.unwrap(), 0x8056fa);
             self.login_screen(ctx)
         }
-        if !drew_mini {
+        if drew_mini {
+            chrome::unjoin();
+        } else {
             if let Some(w) = &self.window {
                 chrome::controls(ctx, w)
             }
@@ -1018,7 +1029,7 @@ fn run_app() -> Result<(), String> {
         instance::Start::Existing => return Ok(()),
     };
     // Setup can be cancelled. Move the profile only when the player owns the lock.
-    user_data::adopt_old_folder();
+    terminal::first_start();
     let stored = std::fs::read(user_data::data_dir().join("interface.json"))
         .ok()
         .and_then(|b| serde_json::from_slice::<model::Extras>(&b).ok());
@@ -1102,7 +1113,7 @@ fn run_app() -> Result<(), String> {
             None,
         )
     };
-    let app = Mystify {
+    let app = Kantify {
         #[cfg(windows)]
         start_minimized: startup == autostart::Mode::Minimized,
         window: None,
@@ -1131,8 +1142,8 @@ fn run_app() -> Result<(), String> {
         Options {
             #[cfg(windows)]
             visible: !app.start_minimized,
-            title: tr("Mystify").into(),
-            app_id: "mystify".into(),
+            title: tr("Kantify").into(),
+            app_id: "kantify".into(),
             icon: Some(chrome::app_icon()),
             size: initial_size,
             min_size: MIN_SIZE,
@@ -1152,11 +1163,11 @@ fn report_startup_error(error: &str) {
     {
         use windows::core::PCWSTR;
         use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
-        let body: Vec<u16> = format!("{}\n\n{error}", tr("Mystify couldn’t start:"))
+        let body: Vec<u16> = format!("{}\n\n{error}", tr("Kantify couldn’t start:"))
             .encode_utf16()
             .chain(Some(0))
             .collect();
-        let title: Vec<u16> = tr("Mystify").encode_utf16().chain(Some(0)).collect();
+        let title: Vec<u16> = tr("Kantify").encode_utf16().chain(Some(0)).collect();
         unsafe {
             MessageBoxW(
                 None,
@@ -1167,7 +1178,7 @@ fn report_startup_error(error: &str) {
         }
     }
     #[cfg(not(windows))]
-    eprintln!("Mystify couldn’t start: {error}");
+    eprintln!("Kantify couldn’t start: {error}");
 }
 
 #[test]

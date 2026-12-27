@@ -38,7 +38,7 @@ mod linux {
     use zbus::interface;
     use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Str, Value};
 
-    const BUS_NAME: &str = "org.mpris.MediaPlayer2.mystify";
+    const BUS_NAME: &str = "org.mpris.MediaPlayer2.kantify";
     const OBJECT_PATH: &str = "/org/mpris/MediaPlayer2";
     const PLAYER_IFACE: &str = "org.mpris.MediaPlayer2.Player";
 
@@ -63,11 +63,11 @@ mod linux {
         }
         #[zbus(property)]
         fn identity(&self) -> String {
-            "Mystify".into()
+            "Kantify".into()
         }
         #[zbus(property)]
         fn desktop_entry(&self) -> String {
-            "mystify".into()
+            "kantify".into()
         }
         #[zbus(property)]
         fn supported_uri_schemes(&self) -> Vec<String> {
@@ -608,7 +608,7 @@ mod linux {
                 )
                 .unwrap();
             let identity: OwnedValue = reply.body().deserialize().unwrap();
-            assert_eq!(String::try_from(identity).unwrap(), "Mystify");
+            assert_eq!(String::try_from(identity).unwrap(), "Kantify");
 
             conn.call_method(
                 Some(BUS_NAME),

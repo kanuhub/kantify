@@ -437,20 +437,20 @@ impl Desk {
                     }
                     setting_hint(
                         ui,
-                        tr("Choose which monitor Mystify opens on, or remember the last window position."),
+                        tr("Choose which monitor Kantify opens on, or remember the last window position."),
                     );
                 }
                 let minimize = this.extra.close_behavior == CloseBehavior::MinimizeToTray;
-                if this.setting_switch(ui, tr("Close button should minimize the Mystify window"), minimize) {
+                if this.setting_switch(ui, tr("Close button should minimize the Kantify window"), minimize) {
                     this.extra.close_behavior = if minimize { CloseBehavior::Quit } else { CloseBehavior::MinimizeToTray };
                     this.save();
                 }
                 setting_hint(
                     ui,
                     match (tray::enabled(), minimize) {
-                        (false, _) => tr("This desktop has no tray, so closing the window quits Mystify."),
-                        (true, true) => tr("Mystify keeps playing and waits in the tray."),
-                        (true, false) => tr("Closing the window quits Mystify."),
+                        (false, _) => tr("This desktop has no tray, so closing the window quits Kantify."),
+                        (true, true) => tr("Kantify keeps playing and waits in the tray."),
+                        (true, false) => tr("Closing the window quits Kantify."),
                     },
                 );
             },
@@ -589,7 +589,7 @@ impl Desk {
                     setting_hint(ui, tr(&this.connect.status()));
                     setting_hint(
                         ui,
-                        tr("Open Spotify on your phone, tap the devices button and choose this computer to control Mystify from anywhere."),
+                        tr("Open Spotify on your phone, tap the devices button and choose this computer to control Kantify from anywhere."),
                     );
                 }
                 this.history_setting(ui)
@@ -606,6 +606,33 @@ impl Desk {
         setting_hint(ui, tr("Songs you listen to for at least 30 seconds count for your history, recommendations and Wrapped. Without internet they are sent later."));
     }
 
+    /// The colors the terminal look can have.
+    fn terminal_colors(&mut self, ui: &mut Ui) {
+        let a = row(ui, 34.);
+        self.v.settings_find.mark(ui, a, tr("Terminal color"));
+        text(ui, a, tr("Terminal color"), 15., Weight::Semibold, WHITE);
+        let a = row(ui, 36.);
+        let on = self.extra.terminal_accent.unwrap_or(terminal::ACCENT);
+        for (n, (name, hex)) in terminal::COLORS.into_iter().enumerate() {
+            let b = sub(a, n as f32 * 40., 2., 32., 32.);
+            let (r, h) = hit(ui, ("terminal-color", n), b, tr(name));
+            ui.painter().fill(b.shrink(4. - h), 0., Color::hex(hex));
+            if on == hex {
+                ui.painter().stroke(b, 0., 2., Color::WHITE);
+            }
+            if r.clicked() {
+                self.extra.terminal_accent = Some(hex);
+                // A color theme would paint over it.
+                self.extra.theme.clear();
+                css::set_base(self.theme_base());
+                css::set_terminal_accent(Some(hex));
+                self.save();
+                ui.ctx.request_repaint();
+            }
+        }
+        ui.space(4.);
+    }
+
     /// What the app looks like.
     fn appearance_settings(&mut self, ui: &mut Ui) {
         self.settings_card(
@@ -619,6 +646,9 @@ impl Desk {
                     this.set_skin(ui.ctx, skin)
                 }
                 ui.space(4.);
+                if css::terminal() {
+                    this.terminal_colors(ui);
+                }
                 let a = row(ui, 34.);
                 this.v.settings_find.mark(ui, a, tr("Theme"));
                 text(ui, a, tr("Theme"), 15., Weight::Semibold, WHITE);
@@ -721,7 +751,7 @@ impl Desk {
                     ui,
                     match this.extra.graphics {
                         Graphics::Off => tr("Solid panels and reduced motion. No glass effects."),
-                        _ if css::spotify() => tr("Switch to Liquid Glass to see reflections. The Mystify layout stays flat."),
+                        _ if css::spotify() => tr("Switch to Liquid Glass to see reflections. The Kantify layout stays flat."),
                         _ if this.extra.eco => tr("Energy saver overrides glass quality while it is on."),
                         Graphics::Maximum => tr("Full reflections, refraction and soft glass shadows."),
                         Graphics::Medium => tr("Lighter reflections and blur without glass shadows."),
@@ -1035,11 +1065,11 @@ impl Desk {
         self.settings_card(
             ui,
             "about",
-            tr("About Mystify"),
+            tr("About Kantify"),
             tr("Version, licenses, and diagnostics"),
             |this, ui| {
                 let about = tf(
-                    "Mystify {version} is an unofficial Spotify client. Mystify is not affiliated with, endorsed by, or sponsored by Spotify AB.",
+                    "Kantify {version} is an unofficial Spotify client. Kantify is not affiliated with, endorsed by, or sponsored by Spotify AB.",
                     &[("version", updater::CURRENT_VERSION)],
                 );
                 setting_hint(ui, &about);
@@ -1049,9 +1079,9 @@ impl Desk {
                         para(ui, tr("Spotify’s terms apply when you use its service. For information about how Spotify handles your data, see its privacy policy."));
                         ui.hyperlink(tr("Spotify Terms of Use"), "https://www.spotify.com/legal/end-user-agreement/");
                         ui.hyperlink(tr("Spotify Privacy Policy"), "https://www.spotify.com/legal/privacy-policy/");
-                        para(ui, tr("Mystify’s source code is available under the MIT License and comes without warranty. Some bundled resources have separate terms."));
-                        ui.hyperlink(tr("PlayPlay resource credits"), "https://github.com/Angelydapeely56/Mystify/blob/main/crates/mystify-core/src/playplay/data/NOTICE.md");
-                        ui.hyperlink(tr("Lyrics dictionary licenses"), "https://github.com/Angelydapeely56/Mystify/blob/main/crates/mystify-core/src/readings/data/NOTICE.md");
+                        para(ui, tr("Kantify’s source code is available under the MIT License and comes without warranty. Some bundled resources have separate terms."));
+                        ui.hyperlink(tr("PlayPlay resource credits"), "https://github.com/kanuhub/kantify/blob/main/crates/mystify-core/src/playplay/data/NOTICE.md");
+                        ui.hyperlink(tr("Lyrics dictionary licenses"), "https://github.com/kanuhub/kantify/blob/main/crates/mystify-core/src/readings/data/NOTICE.md");
                         if this.fold(ui, "mit-license", tr("View MIT license"), "") {
                             this.fold_body(ui, |_this, ui| {
                                 for paragraph in include_str!("../../../LICENSE").replace("\r\n", "\n").trim().split("\n\n") {
@@ -1086,7 +1116,7 @@ impl Desk {
             ui,
             "updates",
             tr("Updates"),
-            tr("Check for newer Mystify releases"),
+            tr("Check for newer Kantify releases"),
             |this, ui| {
                 let checking = this.updater.checking();
                 let a = row(ui, 36.);
@@ -1158,7 +1188,7 @@ impl Desk {
         use crate::autostart::Mode;
         let modes = [Mode::Off, Mode::Normal, Mode::Minimized];
         let labels = [tr("No"), tr("Yes"), tr("Minimized")];
-        let b = self.setting_with(ui, tr("Launch Mystify on Windows startup"), 158.);
+        let b = self.setting_with(ui, tr("Launch Kantify on Windows startup"), 158.);
         // Refresh external changes without querying the registry every frame.
         let current = match self.startup {
             Some((at, mode)) if at.elapsed() < Duration::from_secs(1) => mode,

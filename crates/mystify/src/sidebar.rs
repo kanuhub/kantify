@@ -436,7 +436,7 @@ impl Desk {
             let title = if song.title.is_empty() { tr("Untitled") } else { item_title(&song.uri, &song.title) };
             let title_rect = sub(a, 0., 12., w - lerp(38., 70., if catalog { hover } else { 0. }), 32.);
             let (title_r, title_h) = hit(ui, "detail-title", title_rect, title);
-            sliding_text(ui, "title", title_rect, title, 21.6, text_color().lerp(accent_color(), title_h));
+            sliding_text(ui, "title", title_rect, title, if css::terminal() { 13. } else { 21.6 }, text_color().lerp(accent_color(), title_h));
             if title_r.clicked() {
                 self.open_song_release(&song);
             }

@@ -11,6 +11,7 @@ mod casting;
 mod discover;
 mod own_sections;
 mod own_themes;
+mod terminal_look;
 
 const NORMAL: (u32, u32) = (1340, 844);
 const SMALL: (u32, u32) = (760, 540);
@@ -189,7 +190,7 @@ impl Walk {
         std::env::set_var("SPOTIFY_ACCESS_TOKEN", "fixture");
         assert!(fixture::active(), "set MYSTIFY_FIXTURE, or this test would sign in for real");
         let mut host = Headless::new(size.0, size.1, ppp).expect("a GPU");
-        // The same look as `Mystify::setup`.
+        // The same look as `Kantify::setup`.
         host.ctx.theme.dark = true;
         host.ctx.theme.accent = ACCENT;
         host.ctx.theme.body_size = 15.;
@@ -806,7 +807,7 @@ fn sung_page() -> Page {
         line(21_000, "꽃피는 산골", &[(0, 21_000, 21_600), (10, 21_700, 22_800)]),
         line(32_000, "And start again from two", &[]),
     ];
-    Page::Lyrics(lyrics::Lyrics { sync_type: "SYLLABLE_SYNCED".into(), lines, provider_display_name: Some("Mystify fixtures".into()), ..Default::default() })
+    Page::Lyrics(lyrics::Lyrics { sync_type: "SYLLABLE_SYNCED".into(), lines, provider_display_name: Some("Kantify fixtures".into()), ..Default::default() })
 }
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs MYSTIFY_FIXTURE and a GPU"]
@@ -986,7 +987,7 @@ fn the_first_start_asks_for_a_version() {
         let image = image::RgbaImage::from_raw(size.0, size.1, host.pixels()).expect("a full frame");
         let out = PathBuf::from(std::env::var("LAB_OUT").unwrap_or("target/ui-lab/shots".into()));
         image.save(out.join(format!("sp-00-{tag}-choice.png"))).expect("a writable folder");
-        let card = host.ctx.access_nodes().iter().find(|n| n.label == "Mystify").expect("a card").rect;
+        let card = host.ctx.access_nodes().iter().find(|n| n.label == "Kantify").expect("a card").rect;
         assert!(host.ctx.screen.contains(card.min) && host.ctx.screen.contains(card.max), "{tag}: {card:?}");
         for e in [E::PointerMoved(card.center()), E::PointerDown, E::PointerUp] {
             host.step(&mut app, 1. / 60., &[e]);
@@ -1581,7 +1582,7 @@ async fn play_sound(w: &mut Walk, album: &str) {
     let page = w.desk().pages[&r].clone();
     let mut track = page.playback().expect("a playable page").2[1].clone();
     (track.uri, track.duration_ms) = (uri.into(), len as u64 * 1000 / rate as u64);
-    let file = local_files::LocalFile { uri: uri.into(), path, title: track.title.clone(), artist: String::new(), album: String::new(), duration_ms: track.duration_ms };
+    let file = local_files::LocalFile { uri: uri.into(), path, disc_number: Default::default(), track_number: Default::default(), title: track.title.clone(), artist: String::new(), album: String::new(), duration_ms: track.duration_ms };
     local_files::save_registry(&[file]).expect("a profile to write to");
     w.desk().start("Sound", uri, &[track], 0);
     w.wait().await;
@@ -1798,7 +1799,7 @@ async fn equalizer_in_small_windows() {
         w.desk().v.connect = crate::connect::ConnectState { enabled: true, connected: true, cluster: Some(cluster), ..Default::default() };
         w.wait().await;
         w.save(&format!("9d-equalizer-{tag}-remote"));
-        w.click("Play on Mystify to see the spectrum");
+        w.click("Play on Kantify to see the spectrum");
         assert!(w.desk().v.pane == Pane::Connect);
     }
 }
@@ -1850,7 +1851,7 @@ async fn zoom_in_settings() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs MYSTIFY_FIXTURE and a GPU"]
 async fn settings_at_every_size() {
-    const CLOSE: &str = "Close button should minimize the Mystify window";
+    const CLOSE: &str = "Close button should minimize the Kantify window";
     for (size, tag) in [(SMALL, "small"), (NORMAL, "normal"), (WIDE, "wide"), ((2560, 1400), "huge")] {
         // One size alone, so that several can run next to each other.
         if std::env::var("LAB_SIZE").is_ok_and(|only| only != tag) {
@@ -2047,7 +2048,7 @@ async fn covers_and_debug_info_in_settings() {
     w.save("96-debug-info");
     let copied: Vec<_> = w.host.ctx.host_commands.iter().filter_map(|c| if let rust_glass::context::HostCommand::Copy(s) = c { Some(s.clone()) } else { None }).collect();
     let [text] = &copied[..] else { panic!("copied {} times", copied.len()) };
-    assert!(text.starts_with(&format!("**Mystify** {}", debug_info::build())) && text.contains("- RAM: ") && !text.contains("Mira"), "{text}");
+    assert!(text.starts_with(&format!("**Kantify** {}", debug_info::build())) && text.contains("- RAM: ") && !text.contains("Mira"), "{text}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2205,7 +2206,7 @@ async fn extensions_in_the_app() {
 new Spicetify.Topbar.Button("Say hello", "heart", () => Spicetify.PopupModal.display({ title: "Hello", content: "You are listening to " + Spicetify.Player.data.item.name + ".\n\nBye." }));
 new Spicetify.ContextMenu.Item("Greet this song", (u) => Spicetify.showNotification("Hello " + u[0]), (u) => Spicetify.URI.isTrack(u[0]), "star").register();
 Spicetify.Keyboard.registerShortcut("shift+h", () => { Spicetify.addToQueue([{ uri: "spotify:track:rain1" }]).then((n) => Spicetify.showNotification("Queued " + n)); });
-Mystify.theme.set({ accent: "#ffb347" });
+Kantify.theme.set({ accent: "#ffb347" });
 "##;
     let dir = extensions::folder();
     std::fs::create_dir_all(&dir).unwrap();

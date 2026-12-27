@@ -35,7 +35,7 @@ fn destination(current: &str, default: &str, selected: char) -> String {
         }
         if current[2..].starts_with(['\\', '/'])
             && !current.eq_ignore_ascii_case(default)
-            && !current[2..].eq_ignore_ascii_case(r"\Programs\Mystify")
+            && !current[2..].eq_ignore_ascii_case(r"\Programs\Kantify")
         {
             return format!("{selected}{}", &current[1..]);
         }
@@ -43,7 +43,7 @@ fn destination(current: &str, default: &str, selected: char) -> String {
     if letter(default) == Some(selected) {
         default.to_owned()
     } else {
-        format!(r"{selected}:\Programs\Mystify")
+        format!(r"{selected}:\Programs\Kantify")
     }
 }
 
@@ -57,7 +57,7 @@ pub(super) fn check_space(dir: &Path, required: u64) -> Result<(), String> {
     if let Some(parent) = dir.ancestors().find(|p| p.is_dir()) {
         if space(&HSTRING::from(parent.as_os_str())).is_some_and(|(free, _)| free < required) {
             return Err(tf(
-                "Not enough free space. Mystify needs {size}.",
+                "Not enough free space. Kantify needs {size}.",
                 &[("size", &size(required))],
             ));
         }
@@ -571,12 +571,12 @@ mod tests {
 
     #[test]
     fn switching_drive_keeps_custom_folders_and_restores_profile() {
-        let home = r"C:\Users\Listener\AppData\Local\Programs\Mystify";
-        assert_eq!(destination(home, home, 'D'), r"D:\Programs\Mystify");
-        assert_eq!(destination(r"D:\Programs\Mystify", home, 'C'), home);
+        let home = r"C:\Users\Listener\AppData\Local\Programs\Kantify";
+        assert_eq!(destination(home, home, 'D'), r"D:\Programs\Kantify");
+        assert_eq!(destination(r"D:\Programs\Kantify", home, 'C'), home);
         assert_eq!(
-            destination(r"e:\Музыка\Mystify", home, 'D'),
-            r"D:\Музыка\Mystify"
+            destination(r"e:\Музыка\Kantify", home, 'D'),
+            r"D:\Музыка\Kantify"
         );
         assert_eq!(destination("", home, 'C'), home);
         assert_eq!(letter("Тест"), None);

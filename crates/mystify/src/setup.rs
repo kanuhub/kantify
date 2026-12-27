@@ -53,7 +53,7 @@ pub fn startup() -> Option<Result<(), String>> {
     }
     let existing = install::registered();
     if remove && !install::installed(&exe) {
-        return Some(Err(tr("Mystify is not installed here.").into()));
+        return Some(Err(tr("Kantify is not installed here.").into()));
     }
     let dir = existing
         .as_deref()
@@ -70,9 +70,9 @@ pub fn startup() -> Option<Result<(), String>> {
     Some(run(
         Options {
             title: if remove {
-                tr("Uninstall Mystify")
+                tr("Uninstall Kantify")
             } else {
-                tr("Mystify Setup")
+                tr("Kantify Setup")
             }
             .into(),
             icon: Some(chrome::app_icon()),
@@ -147,12 +147,12 @@ impl Setup {
                     ctx.host_commands.push(HostCommand::Close);
                     return;
                 }
-                let player = Path::new(&self.dir).join("Mystify.exe");
+                let player = Path::new(&self.dir).join("Kantify.exe");
                 if Command::new(player).current_dir(&self.dir).spawn().is_err() {
                     self.finishing = false;
                     self.existing = true;
                     self.error =
-                        tr("Installed. Couldn’t start Mystify. Try the Start menu.").into();
+                        tr("Installed. Couldn’t start Kantify. Try the Start menu.").into();
                 } else {
                     ctx.host_commands.push(HostCommand::Close);
                 }
@@ -202,9 +202,9 @@ impl Setup {
                     let mut path = PathBuf::from(selected);
                     if path
                         .file_name()
-                        .is_none_or(|n| !n.eq_ignore_ascii_case("Mystify"))
+                        .is_none_or(|n| !n.eq_ignore_ascii_case("Kantify"))
                     {
-                        path.push("Mystify");
+                        path.push("Kantify");
                     }
                     self.dir = path.display().to_string();
                     self.error.clear();
@@ -227,16 +227,16 @@ impl Setup {
         let w = a.width();
         let busy = self.task.is_some() || self.finishing;
         let title = if self.remove {
-            tr("Uninstall Mystify?")
+            tr("Uninstall Kantify?")
         } else if self.existing {
-            tr("Reinstall Mystify")
+            tr("Reinstall Kantify")
         } else {
-            tr("Install Mystify")
+            tr("Install Kantify")
         };
         let subtitle = if self.remove {
             tr("This removes the app and its shortcuts.").into()
         } else if self.existing {
-            tr("Reinstall closes any open Mystify window first.").into()
+            tr("Reinstall closes any open Kantify window first.").into()
         } else {
             tf(
                 "For your Windows account  ·  {version}",
@@ -266,9 +266,9 @@ impl Setup {
         }
         if busy {
             let msg = if self.remove {
-                tr("Removing Mystify…")
+                tr("Removing Kantify…")
             } else {
-                tr("Installing Mystify…")
+                tr("Installing Kantify…")
             };
             center(
                 ui,
@@ -375,7 +375,7 @@ fn setup_screens() {
         }
     };
     let mut app = Setup {
-        dir: r"C:\Users\Listener\AppData\Local\Programs\Mystify".into(),
+        dir: r"C:\Users\Listener\AppData\Local\Programs\Kantify".into(),
         desktop: true,
         drives: drives::Picker::preview(),
         ..Default::default()
@@ -401,17 +401,17 @@ fn setup_screens() {
         host.step(app, 0.04, &[E::PointerUp]);
         host.settle(app, 0.35);
     };
-    app.dir = r"C:\Programs\Mystify".into();
+    app.dir = r"C:\Programs\Kantify".into();
     click(&mut host, &mut app, 469., 333.);
     save(&host, "drives.png");
     click(&mut host, &mut app, 411., 332.);
-    assert_eq!(app.dir, r"D:\Programs\Mystify");
+    assert_eq!(app.dir, r"D:\Programs\Kantify");
     save(&host, "drive-selected.png");
     click(&mut host, &mut app, 469., 333.);
     host.step(&mut app, 0.04, &[E::Key(Key::Down)]);
     host.step(&mut app, 0.04, &[E::Key(Key::Enter)]);
     host.settle(&mut app, 0.35);
-    assert_eq!(app.dir, r"E:\Programs\Mystify");
+    assert_eq!(app.dir, r"E:\Programs\Kantify");
     click(&mut host, &mut app, 469., 333.);
     click(&mut host, &mut app, 52., 420.);
     assert!(!app.drives.is_open());
@@ -434,7 +434,7 @@ fn setup_screens() {
     host.step(&mut app, 0.02, &[E::Key(Key::Escape)]);
     host.settle(&mut app, 0.35);
     assert!(!app.drives.is_open());
-    assert_eq!(app.dir, r"E:\Programs\Mystify");
+    assert_eq!(app.dir, r"E:\Programs\Kantify");
     host.ctx.theme.reduce_motion = false;
     host.step(&mut app, 0.04, &[E::PointerMoved(vec2(82., 331.))]);
     host.step(&mut app, 0.04, &[E::PointerDown]);

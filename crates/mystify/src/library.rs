@@ -135,7 +135,7 @@ pub fn item_line(i: &LibraryItem) -> String {
         }
     });
     let more = count.as_deref().unwrap_or(&i.subtitle);
-    // Spotify repeats the kind for artists, in English whichever language Mystify speaks.
+    // Spotify repeats the kind for artists, in English whichever language Kantify speaks.
     let more = if more == kind || more == raw_kind || !readable(more) { "" } else { i18n::label(more) };
     [kind, more].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(if css::spotify() { " • " } else { ", " })
 }
@@ -737,9 +737,9 @@ impl Desk {
             return;
         }
         let (sort, view) = (self.extra.library_sort, self.extra.library_view);
-        let (item, rail_item) = if css::spotify() { (64., 64.) } else { (ITEM, RAIL_ITEM) };
+        let (item, rail_item) = if css::terminal() { (64., 44.) } else if css::spotify() { (64., 64.) } else { (ITEM, RAIL_ITEM) };
         let (shape, h, cols) = match view {
-            _ if rail => (Shape::Cover(rail_item - if css::spotify() { 16. } else { 8. }), rail_item, 1),
+            _ if rail => (Shape::Cover(rail_item - if css::terminal() { 20. } else if css::spotify() { 16. } else { 8. }), rail_item, 1),
             LibraryView::CompactList => (Shape::Line, LINE, 1),
             LibraryView::CompactGrid => {
                 let w = a.width() - 24.;

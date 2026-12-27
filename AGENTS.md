@@ -20,4 +20,5 @@ Lee este archivo y `CLAUDE.md` antes de cambiar algo.
   no se ha publicado; si ya se publicó, crea arriba un encabezado nuevo (`## v1.1.0`).
 - Al unir a `main`, `compilar.yml` publica el release si esa versión no existe. Une a `main`
   solo cuando el dueño lo pida. Esta regla reemplaza la sección "Releases" de `CLAUDE.md`.
-- No cambies la versión de `Cargo.toml` salvo que el dueño lo pida.
+- La versión de `Cargo.toml` debe coincidir con la primera de `CAMBIOS.md`, y la primera línea de
+  `RELEASE_NOTES.md` debe ser `# Kantify <versión>`. El actualizador de la app depende de esto.
