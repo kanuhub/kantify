@@ -5,7 +5,7 @@ use super::*;
 async fn terminal_look_pictures() {
     let mut w = Walk::playing((1360, 716)).await;
     add_fonts(&mut w.host.ctx);
-    w.app.0.set_skin(&mut w.host.ctx, Skin::Spotify);
+    w.app.0.set_skin(&mut w.host.ctx, Skin::Terminal);
     w.desk().extra.compact = true;
     w.desk().v.pane = Pane::Details;
     w.go(Route::home()).await;

@@ -321,7 +321,7 @@ impl Desk {
         let duration = self.audio.duration_ms.max(1);
         let mut pos = displayed_progress(self.audio.position_ms, duration, self.v.seek);
         // The terminal bar is thin in height and takes the whole width, with the times on it.
-        if css::spotify() && a.height() < 20. {
+        if css::terminal() && a.height() < 20. {
             let id = ui.make_id("seek-line");
             let layer = ui.layer;
             let r = ui.ctx.interact(id, a, ui.clip, layer, Sense::Drag);
@@ -339,7 +339,7 @@ impl Desk {
             }
             let at = (duration as f32 * pos) as u64;
             let end = if self.extra.everyday.remaining { format!("−{}", format_ms(duration.saturating_sub(at))) } else { format_ms(duration) };
-            terminal::seek_line(ui, a, pos, &format!("{} / {end}", format_ms(at)));
+            terminal::seek_line(ui, a, pos, &format!("{} / {end}", format_ms(at)), r.hovered || r.held);
             return;
         }
         let pad = if duration >= 3600000 { 62. } else { 46. };
@@ -592,7 +592,8 @@ impl Desk {
             text(ui, low, tr("Press play for Liked Songs"), size * 0.87, Weight::Regular, MUTED);
             return;
         };
-        let format_line = (t.narration.is_none()
+        let format_line = (!css::terminal()
+            && t.narration.is_none()
             && self.audio.now_playing.as_ref().is_some_and(|n| n.uri == t.uri))
         .then(|| player_quality_line(self.audio.stream_format, &self.audio.format_label))
         .flatten();

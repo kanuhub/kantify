@@ -368,9 +368,11 @@ pub enum Skin {
     #[default]
     Glass,
     Spotify,
+    /// The flat layout with framed panels and a monospace font.
+    Terminal,
 }
 impl Skin {
-    pub const ALL: [(Self, &'static str); 2] = [(Self::Spotify, "Kantify"), (Self::Glass, "Liquid Glass")];
+    pub const ALL: [(Self, &'static str); 3] = [(Self::Spotify, "Kantify"), (Self::Glass, "Liquid Glass"), (Self::Terminal, "Terminal")];
 }
 /// How the line that is being sung lights up.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -662,6 +664,8 @@ pub struct Extras {
     pub skin: Option<Skin>,
     /// Id of a theme in [`themes::PRESETS`]. Empty for the colors of the version itself.
     pub theme: String,
+    /// The color of the terminal look. `None` for its usual teal.
+    pub terminal_accent: Option<u32>,
     pub custom_colors: themes::Palette,
     /// The extensions that are on.
     pub extensions: Vec<extensions::Enabled>,

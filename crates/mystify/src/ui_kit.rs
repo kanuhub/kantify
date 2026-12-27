@@ -58,7 +58,8 @@ impl Look {
     pub fn of(skin: Skin) -> Self {
         match skin {
             Skin::Glass => Self::default(),
-            Skin::Spotify => Self { radius: 2., gap: 10., side: 320., row: 50., card: 155., space: 20., ..Self::default() },
+            Skin::Spotify => Self { radius: 8., gap: 8., side: 320., row: 50., card: 155., space: 20., ..Self::default() },
+            Skin::Terminal => Self { radius: 2., gap: 10., side: 320., row: 50., card: 155., space: 20., ..Self::default() },
         }
     }
     /// With the sizes that the theme sets.
@@ -747,7 +748,8 @@ pub fn icon_hover(ui: &mut Ui, key: impl Hash, a: Rect, i: Icon, label: &str, on
         _ if mode => side.min(40.) * 0.63,
         _ => side * 0.56,
     };
-    p.icon(a.center(), size, i, muted.lerp(txt, h).lerp(c, t));
+    let over = if css::terminal() { acc } else { txt };
+    p.icon(a.center(), size, i, muted.lerp(over, h).lerp(c, t));
     if r.hovered && !label.is_empty() {
         hover(ui, &r)
     }
@@ -783,9 +785,9 @@ pub fn play_in(ui: &mut Ui, key: impl Hash, a: Rect, on: bool, loading: bool, pl
         .fade(op);
     let (top, bottom, fg) = if plain && css::spotify() { (text_color(), text_color(), ink_color()) } else { (top, bottom, fg) };
     // The terminal look has no disc behind the sign.
-    let (top, bottom, fg) = if css::spotify() && plain { (Color::TRANSPARENT, Color::TRANSPARENT, muted_color().lerp(text_color(), h)) } else { (top, bottom, fg) };
+    let (top, bottom, fg) = if css::terminal() && plain { (Color::TRANSPARENT, Color::TRANSPARENT, muted_color().lerp(accent_color(), h)) } else { (top, bottom, fg) };
     let mut p = ui.painter();
-    if !(css::spotify() && plain) {
+    if !(css::terminal() && plain) {
         p.shadow(b, Corner::Capsule, 12., Color::black(0.28 * op));
     }
     p.gradient(b, Corner::Capsule, top, bottom, vec2(0.25, 1.));
@@ -981,7 +983,7 @@ pub fn page_title(ui: &mut Ui, s: &str) {
 
 /// Text size of a section title.
 pub fn section_size() -> f32 {
-    if css::spotify() { 14. } else { 20. }
+    if css::terminal() { 14. } else if css::spotify() { 21.5 } else { 20. }
 }
 pub fn section_title(ui: &mut Ui, s: &str) {
     let a = row(ui, 32.);

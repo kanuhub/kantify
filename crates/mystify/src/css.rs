@@ -100,33 +100,64 @@ impl CustomTheme {
     pub fn has_custom_bg(&self) -> bool {
         self.bg_top.is_some() || self.bg_bottom.is_some()
     }
-    /// Colors of the terminal look.
+    /// Colors of the Spotify desktop app.
     fn spotify() -> Self {
         let gray = |hex| Some(Color::hex(hex));
-        let (teal, clear) = (gray(0x35a79c), Some(Color::TRANSPARENT));
+        let (green, clear) = (Some(Color::hex(0x1ed760)), Some(Color::TRANSPARENT));
+        Self {
+            bg_top: gray(0),
+            bg_bottom: gray(0),
+            bg_glow: clear,
+            accent: green,
+            text: gray(0xffffff),
+            muted: gray(0xb3b3b3),
+            faint: gray(0x7c7c7c),
+            ink: gray(0),
+            button_bg: gray(0x2a2a2a),
+            button_hover_bg: gray(0x3a3a3a),
+            button_border: clear,
+            button_active_bg: gray(0xffffff),
+            button_active_color: gray(0),
+            play_bg: green,
+            play_color: gray(0),
+            icon_hover_bg: clear,
+            surface_bg: gray(0x1f1f1f),
+            surface_border: clear,
+            panel: gray(0x121212),
+            raised: gray(0x1f1f1f),
+            hover: gray(0x2a2a2a),
+            popup: gray(0x282828),
+            ..Default::default()
+        }
+    }
+    /// Colors of the terminal look, tinted with the color the listener picked.
+    fn terminal(accent: u32) -> Self {
+        let gray = |hex| Some(Color::hex(hex));
+        let (accent, clear) = (Color::hex(accent), Some(Color::TRANSPARENT));
         let (bg, square) = (gray(0x0f0f0f), Some(0.));
+        let tint = |k: f32| Some(Color::hex(0x121212).lerp(accent, k));
         Self {
             bg_top: bg,
             bg_bottom: bg,
             bg_glow: clear,
-            accent: teal,
+            accent: Some(accent),
             text: gray(0xd4d3c9),
             muted: gray(0x8a8a84),
             faint: gray(0x5c5c5c),
             ink: bg,
-            button_bg: gray(0x1a1811),
-            button_hover_bg: gray(0x2a2720),
+            button_bg: tint(0.07),
+            button_hover_bg: tint(0.24),
             button_border: clear,
             button_active_bg: gray(0xcdccc2),
             button_active_color: bg,
             play_bg: clear,
             play_color: gray(0x8a8a84),
-            icon_hover_bg: clear,
-            surface_bg: gray(0x17150f),
+            icon_hover_bg: Some(accent.fade(0.22)),
+            surface_bg: tint(0.04),
             surface_border: clear,
             panel: bg,
-            raised: gray(0x1a1811),
-            hover: gray(0x26231a),
+            raised: tint(0.07),
+            hover: tint(0.2),
             popup: gray(0x181818),
             panel_radius: square,
             card_radius: square,
@@ -141,7 +172,7 @@ impl CustomTheme {
         let shared = Self { ink, play_bg: self.accent, play_color: ink, ..Default::default() };
         let rest = match skin {
             Skin::Glass => shared,
-            Skin::Spotify => Self {
+            Skin::Spotify | Skin::Terminal => Self {
                 button_bg: self.raised,
                 button_hover_bg: self.hover,
                 button_active_bg: self.text,
@@ -172,6 +203,7 @@ thread_local! {
     /// What the listener's own file says, without the colors of the version below it.
     static OWN: Cell<CustomTheme> = Cell::new(CustomTheme::default());
     static SKIN: Cell<Skin> = const { Cell::new(Skin::Glass) };
+    static TERMINAL_ACCENT: Cell<u32> = const { Cell::new(crate::terminal::ACCENT) };
     static BASE: Cell<Base> = const { Cell::new(Base::Plain) };
     /// Colors set by extensions.
     static ADDED: Cell<CustomTheme> = Cell::new(CustomTheme::default());
@@ -184,15 +216,28 @@ pub fn active() -> CustomTheme {
 pub fn set_active(theme: CustomTheme) {
     OWN.set(theme);
     let mut theme = ADDED.get().over(theme).over(BASE.get().colors(SKIN.get()));
-    if spotify() {
+    if terminal() {
+        theme = theme.over(CustomTheme::terminal(TERMINAL_ACCENT.get()))
+    } else if spotify() {
         theme = theme.over(CustomTheme::spotify())
     }
     ACTIVE_THEME.with(|cell| *cell.borrow_mut() = theme);
 }
 
-/// Whether the Spotify version of the interface is drawn.
+/// Whether the flat layout is drawn, in Spotify's look or the terminal's.
 pub fn spotify() -> bool {
-    SKIN.get() == Skin::Spotify
+    matches!(SKIN.get(), Skin::Spotify | Skin::Terminal)
+}
+
+pub fn terminal() -> bool {
+    SKIN.get() == Skin::Terminal
+}
+
+pub fn set_terminal_accent(accent: Option<u32>) {
+    let accent = accent.unwrap_or(crate::terminal::ACCENT);
+    if TERMINAL_ACCENT.replace(accent) != accent {
+        set_active(OWN.get())
+    }
 }
 
 pub fn set_skin(skin: Skin) {

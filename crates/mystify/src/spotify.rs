@@ -7,9 +7,12 @@ use pages::Head;
 use rust_glass::{geometry::lerp, paint::Feather};
 use shell::{PAGE_MIN, RAIL, SLIDE};
 
-/// Room for the bar on top and the one below, with their frames.
-const TOP: f32 = 66.;
-const BAR: f32 = 90.;
+/// Room for the bar on top and the one below.
+const TOP: f32 = 64.;
+const BAR: f32 = 80.;
+/// The same in the terminal look, with their frames.
+const TERMINAL_TOP: f32 = 66.;
+const TERMINAL_BAR: f32 = 98.;
 /// From the edge of the page panel to what is on it.
 pub const SIDE: f32 = 24.;
 /// The panels. Themes change them, like the two below.
@@ -42,7 +45,12 @@ impl Desk {
         let gap = t.gap;
         self.v.library_typing = false;
         self.v.playlist_find_typing = false;
-        let strip = if self.v.fullscreen { 0. } else { chrome::top_inset(34.) };
+        // With a frame of its own the window buttons live in the navigation bar, at the very top.
+        let terminal = css::terminal();
+        let (top_h, bar_h) = if terminal { (TERMINAL_TOP, TERMINAL_BAR) } else { (TOP, BAR) };
+        let strip = if self.v.fullscreen || (terminal && chrome::OWN_FRAME) { 0. } else { chrome::top_inset(34.) };
+        // Without that bar the buttons float over the page, which stays below them.
+        let below = if self.v.fullscreen { 0. } else { chrome::top_inset(34.) };
         let song = self.audio.now_playing.clone();
         let mix_editor = self.mixer.editor.is_some();
         let (mix_t, mix_full) = if mix_editor { self.mix_panel_motion(ctx) } else { (0., 0.) };
@@ -67,7 +75,7 @@ impl Desk {
         let pane = slide(ctx, "inspector", pane_mode);
         let expand = slide(ctx, "expand", self.v.expanded);
 
-        let (top, bottom) = (strip + TOP, s.bottom() - BAR);
+        let (top, bottom) = (strip + top_h, s.bottom() - bar_h);
         let h = bottom - top;
         let shelf_w = lerp(self.library_width(room), RAIL, fold);
         let full_page = mix_editor && mix_full >= 0.999;
@@ -86,7 +94,7 @@ impl Desk {
         };
         // Without room for a page next to it the side panel lies on top of the page.
         let covers = s.width() - RAIL - side_w - 4. * gap < PAGE_MIN;
-        let side_top = lerp(top, strip + gap, expand);
+        let side_top = lerp(top, below + gap, expand);
         let side = Rect { min: vec2(s.right() - (side_w + gap) * pane, side_top), max: vec2(s.right() - (side_w + gap) * pane + side_w, lerp(bottom, s.bottom() - gap, expand)) };
         let max_mix = (s.width() - (if auto_hide { gap } else { shelf.right() }) - 3. * gap - 310.).clamp(296., 560.);
         let panel_w = self.mixer.panel_width.unwrap_or(s.width() * 0.23).clamp(296., max_mix);
@@ -122,7 +130,7 @@ impl Desk {
 
         let has_bg = self.has_background();
         if expand < 0.999 {
-            self.top_bar(ctx, rect(0., strip, s.width(), TOP), 1. - expand);
+            self.top_bar(ctx, rect(0., strip, s.width(), top_h), 1. - expand);
             if !full_page && !auto_hide {
                 slab("library", shelf, t.radius, has_bg).presence(1. - expand).show(ctx, |ui| {
                     ui.clip = ui.clip.intersect(shelf);
@@ -206,13 +214,13 @@ impl Desk {
             let color = self.cover_color(song.as_ref().map(|t| (&t.art, t.color)));
             ctx.background().gradient(s, 0., color.lerp(css::active().bg_top.unwrap_or(Color::BLACK), 0.35).fade(expand), color.lerp(css::active().bg_top.unwrap_or(Color::BLACK), 0.82).fade(expand), vec2(0., 1.));
             let right = if pane_mode { side.left() } else { s.right() };
-            self.stage(ctx, Rect { min: vec2(SIDE, strip + 16.), max: vec2(right - SIDE, s.bottom() - 16.) }, expand)
+            self.stage(ctx, Rect { min: vec2(SIDE, below + 16.), max: vec2(right - SIDE, s.bottom() - 16.) }, expand)
         }
         if pane > 0.001 && !mix_editor {
             slab("inspector", side, t.radius, has_bg).show(ctx, |ui| self.side_panel(ui));
         }
         let calm = 1. - expand;
-        if !full_page {
+        if terminal && !full_page {
             terminal::frame(ctx, rect(gap, strip + 10., s.width() - 2. * gap, 46.), "Nav", calm);
             terminal::frame(ctx, shelf, "Library", calm * hover_t);
             terminal::frame(ctx, main, "Main", calm);
@@ -220,7 +228,9 @@ impl Desk {
                 terminal::frame(ctx, side, "Sidebar", calm * pane);
             }
         }
-        terminal::frame(ctx, rect(gap, bottom + 12., s.width() - 2. * gap, BAR - 18.), "Playing", calm);
+        if terminal {
+            terminal::frame(ctx, rect(gap, bottom + 12., s.width() - 2. * gap, bar_h - 18.), "Playing", calm);
+        }
         self.inspector_edge(ctx, side, inspector_r.filter(|_| pane > 0.99 && !covers), inspector_room);
         self.playlist_find_bar(ctx, list_find_rect, list_find, 1.);
         self.recent_searches(ctx);
@@ -303,7 +313,7 @@ impl Desk {
         // In the background, which is below the page whichever of the two was drawn first.
         let radius = self.look.radius;
         let mut p = ctx.background();
-        if !self.has_background() {
+        if css::terminal() && !self.has_background() {
             p.fill(a, radius, panel_color().fade(shown));
             return;
         }
@@ -346,30 +356,70 @@ impl Desk {
                 ui.painter().fill(a, 0., Color::black(0.32));
             }
             let w = a.width();
-            self.history_buttons(ui, sub(a, 18., 17., 72., 32.));
-            let field = (w * 0.36).clamp(220., 474.);
-            let x = 112.;
-            let b = sub(a, x, 9., 48., 48.);
-            let (r, h) = hit(ui, "Home", b, tr("Home"));
-            let on = matches!(self.route, Route::Home(_));
-            ui.painter().fill(b.shrink(8.), 0., Color::TRANSPARENT.lerp(hover_color(), h));
-            ui.painter().icon(b.center(), 24., Icon::Home, if on { text_color() } else { muted_color().lerp(text_color(), h) });
-            if r.clicked() {
-                self.visit(Route::home())
-            }
-            ui.in_rect("find", sub(a, x + 56., 9., field, 48.), |ui| {
-                let usual = std::mem::replace(&mut ui.ctx.theme.control_height, 48.);
-                // The field has no face of its own on the bar.
-                let face = ui.ctx.theme.regular;
-                ui.ctx.theme.regular.tint = Some(css::active().bg_top.unwrap_or(Color::BLACK));
-                ui.ctx.theme.regular.shadow = 0.;
-                self.search_box(ui, field, tr("What do you want to play?"));
-                ui.ctx.theme.regular = face;
-                ui.ctx.theme.control_height = usual
-            });
+            let terminal = css::terminal();
+            // The terminal look keeps the window buttons in this bar.
+            let joined = terminal && chrome::OWN_FRAME && !self.v.fullscreen;
+            let gap = self.look.gap;
+            let start = if joined { gap + 90. } else { 18. };
+            let (x, field, end) = if terminal {
+                // The name of the app and the window buttons, where the window has no title bar.
+                if joined {
+                    text(ui, sub(a, gap + 16., 20., 70., 26.), "Kantify", 14., Weight::Bold, accent_color());
+                }
+                self.history_buttons(ui, sub(a, start, 17., 72., 32.));
+                let x = start + 94.;
+                // Where the buttons at the right begin.
+                let end = if joined { w - gap - chrome::BUTTONS - 50. } else { w - 54. };
+                let field = (w * 0.36).clamp(220., 474.).min(end - 202. - x - 64.).max(120.);
+                let b = sub(a, x, 9., 48., 48.);
+                let (r, h) = hit(ui, "Home", b, tr("Home"));
+                let on = matches!(self.route, Route::Home(_));
+                ui.painter().fill(b.shrink(8.), 0., accent_color().fade(0.22 * h));
+                let rest = if on { text_color() } else { muted_color() };
+                ui.painter().icon(b.center(), 24., Icon::Home, rest.lerp(accent_color(), h));
+                if r.clicked() {
+                    self.visit(Route::home())
+                }
+                ui.in_rect("find", sub(a, x + 56., 9., field, 48.), |ui| {
+                    let usual = std::mem::replace(&mut ui.ctx.theme.control_height, 48.);
+                    // The field has no face of its own on the bar.
+                    let face = ui.ctx.theme.regular;
+                    ui.ctx.theme.regular.tint = Some(css::active().bg_top.unwrap_or(Color::BLACK));
+                    ui.ctx.theme.regular.shadow = 0.;
+                    self.search_box(ui, field, tr("What do you want to play?"));
+                    ui.ctx.theme.regular = face;
+                    ui.ctx.theme.control_height = usual
+                });
+                let search = self.v.search_rect;
+                let over = self.v.searching || ui.ctx.input.pointer.is_some_and(|p| search.contains(p));
+                let lit = ui.ctx.animate_bool(Id::new("search-lit"), over && terminal, Tuning::SNAP).clamp(0., 1.);
+                ui.painter().stroke(search, 2., 1., accent_color().fade(lit));
+                (x, field, end)
+            } else {
+                self.history_buttons(ui, sub(a, 12., 16., 72., 32.));
+                let field = (w * 0.36).clamp(220., 474.);
+                let x = ((w - field - 56.) * 0.5).max(96.);
+                let b = sub(a, x, 8., 48., 48.);
+                let (r, h) = hit(ui, "Home", b, tr("Home"));
+                let on = matches!(self.route, Route::Home(_));
+                ui.painter().fill(b.expand(h), Corner::Capsule, raised_color().lerp(hover_color(), h));
+                ui.painter().icon(b.center(), 24., Icon::Home, if on { text_color() } else { muted_color().lerp(text_color(), h) });
+                if r.clicked() {
+                    self.visit(Route::home())
+                }
+                ui.in_rect("find", sub(a, x + 56., 8., field, 48.), |ui| {
+                    let usual = std::mem::replace(&mut ui.ctx.theme.control_height, 48.);
+                    self.search_box(ui, field, tr("What do you want to play?"));
+                    ui.ctx.theme.control_height = usual
+                });
+                (x, field, w - 44.)
+            };
             let right_of_search = x + 56. + field;
-            let mut x = w - 54.;
-            self.me(ui, sub(a, x, 17., 32., 32.));
+            if joined {
+                ui.painter().fill(rect(a.right() - gap - chrome::BUTTONS - 16., a.top() + 23., 1., 20.), 0., Color::white(0.14));
+            }
+            let mut x = end;
+            self.me(ui, sub(a, x, if terminal { 17. } else { 16. }, 32., 32.));
             x -= 40.;
             if icon(
                 ui,
@@ -404,6 +454,15 @@ impl Desk {
                     self.extensions.press(b.run, b.id)
                 }
                 ui.enabled = old
+            }
+            if joined && shown > 0.5 {
+                // The window moves by the empty parts of the bar and the margin above it.
+                let empty = |from: f32, to: f32| Rect { min: vec2(from, a.top()), max: vec2(to.max(from), a.bottom() - 6.) };
+                chrome::join(ui.ctx, vec![
+                    rect(a.left(), a.top(), w, 10.),
+                    empty(a.left(), a.left() + start),
+                    empty(a.left() + right_of_search + 8., a.left() + x - 4.),
+                ]);
             }
         })
     }
@@ -502,11 +561,13 @@ impl Desk {
         if speaking {
             self.v.seek = None;
         }
-        // Inside the frame: the song and the controls on one line, the seek line below them.
-        let inner = rect(a.left() + self.look.gap + 8., a.top() + 16., a.width() - 2. * self.look.gap - 16., a.height() - 28.);
-        let (mid, width) = self.bar_center(ui, sub(inner, 0., 0., inner.width(), 40.), 3., 722.);
+        if css::terminal() {
+            self.terminal_bar(ui, a, speaking);
+            return;
+        }
+        let (mid, width) = self.bar_center(ui, a, 23., 722.);
         let side = mid - width * 0.5;
-        let art = sub(inner, 0., 4., 32., 32.);
+        let art = sub(a, 12., 12., 56., 56.);
         self.now_cover(ui, art);
         let r = hit(ui, "expand", art, tr("Expand player")).0;
         if let Some(t) = self.audio.now_playing.clone().filter(library::can_drag_track) {
@@ -531,10 +592,22 @@ impl Desk {
             self.want_tempos(&t.uri, audio.upcoming.len(), ahead.chain([t.uri.as_str()]));
             None
         });
-        self.track_line_tempo(ui, sub(inner, 40., 0., (side - 48.).max(40.), 40.), 11.5, tempo.as_ref());
-        self.transport(ui, vec2(inner.left() + mid, inner.top() + 20.), 0.7);
+        self.track_line_tempo(ui, sub(a, 80., 20., side - 88., 48.), 14., tempo.as_ref());
+        self.transport(ui, vec2(a.left() + mid, a.top() + 27.), 0.78);
         if !speaking {
-            self.progress(ui, sub(inner, 0., 43., inner.width(), 12.));
+            self.progress(ui, sub(a, mid - width * 0.5, 45., width, 32.));
+        }
+    }
+    /// The player of the terminal look: the song in two lines and the seek line below, without
+    /// cover or numbers.
+    fn terminal_bar(&mut self, ui: &mut Ui, a: Rect, speaking: bool) {
+        let inner = rect(a.left() + self.look.gap + 10., a.top() + 22., a.width() - 2. * self.look.gap - 20., 60.);
+        let (mid, width) = self.bar_center(ui, sub(inner, 0., 0., inner.width(), 40.), 3., 722.);
+        let side = mid - width * 0.5;
+        self.track_line(ui, sub(inner, 0., 0., (side - 12.).max(40.), 38.), 13.);
+        self.transport(ui, vec2(inner.left() + mid, inner.top() + 19.), 0.75);
+        if !speaking {
+            self.progress(ui, sub(inner, 0., 46., inner.width(), 14.));
         }
     }
     // ----- page heads -----

@@ -606,6 +606,33 @@ impl Desk {
         setting_hint(ui, tr("Songs you listen to for at least 30 seconds count for your history, recommendations and Wrapped. Without internet they are sent later."));
     }
 
+    /// The colors the terminal look can have.
+    fn terminal_colors(&mut self, ui: &mut Ui) {
+        let a = row(ui, 34.);
+        self.v.settings_find.mark(ui, a, tr("Terminal color"));
+        text(ui, a, tr("Terminal color"), 15., Weight::Semibold, WHITE);
+        let a = row(ui, 36.);
+        let on = self.extra.terminal_accent.unwrap_or(terminal::ACCENT);
+        for (n, (name, hex)) in terminal::COLORS.into_iter().enumerate() {
+            let b = sub(a, n as f32 * 40., 2., 32., 32.);
+            let (r, h) = hit(ui, ("terminal-color", n), b, tr(name));
+            ui.painter().fill(b.shrink(4. - h), 0., Color::hex(hex));
+            if on == hex {
+                ui.painter().stroke(b, 0., 2., Color::WHITE);
+            }
+            if r.clicked() {
+                self.extra.terminal_accent = Some(hex);
+                // A color theme would paint over it.
+                self.extra.theme.clear();
+                css::set_base(self.theme_base());
+                css::set_terminal_accent(Some(hex));
+                self.save();
+                ui.ctx.request_repaint();
+            }
+        }
+        ui.space(4.);
+    }
+
     /// What the app looks like.
     fn appearance_settings(&mut self, ui: &mut Ui) {
         self.settings_card(
@@ -619,6 +646,9 @@ impl Desk {
                     this.set_skin(ui.ctx, skin)
                 }
                 ui.space(4.);
+                if css::terminal() {
+                    this.terminal_colors(ui);
+                }
                 let a = row(ui, 34.);
                 this.v.settings_find.mark(ui, a, tr("Theme"));
                 text(ui, a, tr("Theme"), 15., Weight::Semibold, WHITE);

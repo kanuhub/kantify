@@ -257,6 +257,7 @@ impl Desk {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
         css::set_base(self.theme_base());
+        css::set_terminal_accent(self.extra.terminal_accent);
         let theme = css::active();
         let shape = [theme.panel_radius, theme.gap, theme.row_height, theme.cover_size];
         if std::mem::replace(&mut self.v.theme_shape, shape) != shape {
@@ -264,7 +265,7 @@ impl Desk {
         }
         let own = self.themes.find(self.effective_theme());
         let font = own.and_then(|t| t.font.as_deref());
-        let (usual, usual_title) = if css::spotify() { (terminal::FONT, terminal::FONT) } else { (FONT, TITLE_FONT) };
+        let (usual, usual_title) = if css::terminal() { (terminal::FONT, terminal::FONT) } else { (FONT, TITLE_FONT) };
         let title = own.and_then(|t| t.title_font.as_deref()).or(font).unwrap_or(usual_title);
         let font = font.unwrap_or(usual);
         if ctx.text.sans != font || ctx.text.title != title {

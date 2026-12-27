@@ -87,7 +87,7 @@ impl Preset {
                 bg_glow: Some(Color::hex(self.accent).fade(0.2)),
                 ..shared
             },
-            Skin::Spotify => CustomTheme {
+            Skin::Spotify | Skin::Terminal => CustomTheme {
                 bg_top: c(self.base),
                 bg_bottom: c(self.base),
                 button_bg: c(self.raised),

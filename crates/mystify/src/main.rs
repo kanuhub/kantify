@@ -682,7 +682,7 @@ impl App for Kantify {
     fn zoom(&self) -> f32 {
         if self.mini.active() { return 1.; }
         // Spotify's 100 % is about a step smaller than the glass layout's usual size.
-        let usual = if self.skin() == Some(Skin::Spotify) { USUAL * 0.9 } else { USUAL };
+        let usual = if matches!(self.skin(), Some(Skin::Spotify | Skin::Terminal)) { USUAL * 0.9 } else { USUAL };
         usual
             * self.display.unwrap_or(1.)
             * self
@@ -946,7 +946,9 @@ impl App for Kantify {
             background(ctx, self.glow.unwrap(), 0x8056fa);
             self.login_screen(ctx)
         }
-        if !drew_mini {
+        if drew_mini {
+            chrome::unjoin();
+        } else {
             if let Some(w) = &self.window {
                 chrome::controls(ctx, w)
             }

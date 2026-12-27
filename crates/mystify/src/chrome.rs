@@ -7,6 +7,29 @@ const STRIP: f32 = 36.;
 const CONTROLS: f32 = 105.;
 pub const OWN_FRAME: bool = !cfg!(target_os = "macos");
 
+/// Set by a layout whose own top bar holds the window buttons: the parts of it that move the
+/// window. It lasts one frame.
+#[derive(Clone, Default)]
+struct Joined(Option<Vec<Rect>>);
+
+/// Native hit tests cannot reach the context, so they get a copy of those parts.
+#[cfg(windows)]
+static JOINED: std::sync::Mutex<Option<Vec<Rect>>> = std::sync::Mutex::new(None);
+
+/// The room the window buttons take at the right end of a joined bar.
+pub const BUTTONS: f32 = 92.;
+
+/// Native hit tests go back to the usual strip, for a window that draws no joined bar.
+pub fn unjoin() {
+    #[cfg(windows)]
+    if let Ok(mut j) = JOINED.lock() {
+        *j = None;
+    }
+}
+pub fn join(ctx: &mut Context, drag: Vec<Rect>) {
+    ctx.set(Id::new("chrome-joined"), Joined(Some(drag)));
+}
+
 #[cfg(any(windows, target_os = "macos"))]
 use rust_glass::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 #[cfg(windows)]
@@ -188,7 +211,12 @@ unsafe extern "system" fn test_frame(
                 }
             }
             let zoom = ZOOM.load(std::sync::atomic::Ordering::Relaxed) as f32 / 100.;
-            if y < STRIP * zoom && x < w - CONTROLS * zoom {
+            let joined = JOINED.lock().ok().and_then(|j| j.clone());
+            let caption = match joined {
+                Some(areas) => areas.iter().any(|a| a.contains(vec2(x / zoom, y / zoom))),
+                None => y < STRIP * zoom && x < w - CONTROLS * zoom,
+            };
+            if caption {
                 return LRESULT(HTCAPTION as isize);
             }
         }
@@ -258,11 +286,24 @@ fn resize_cursor(d: ResizeDirection) -> rust_glass::context::Cursor {
 }
 
 /// Moving and resizing for a window without native hit tests.
-fn frame(ui: &mut Ui, maximized: bool) -> Option<Action> {
+fn frame(ui: &mut Ui, maximized: bool, joined: Option<&[Rect]>) -> Option<Action> {
     let a = ui.ctx.screen;
     let size = vec2(a.width(), a.height());
     let id = ui.make_id("caption");
-    let bar = ui.interact(id, rect(0., 0., size.x - CONTROLS, STRIP), Sense::Drag);
+    let usual = [rect(0., 0., size.x - CONTROLS, STRIP)];
+    let areas = joined.unwrap_or(&usual);
+    // Every part is registered each frame, so that a press finds it at once. The one that is
+    // touched counts.
+    let mut touched = None;
+    for (n, area) in areas.iter().enumerate() {
+        let r = ui.interact(id.with(n), *area, Sense::Drag);
+        if touched.is_none() && (r.pressed || r.held || r.secondary_clicked) {
+            touched = Some(r);
+        }
+    }
+    let Some(bar) = touched else {
+        return (!maximized).then(|| edges(ui, size)).flatten();
+    };
     if bar.secondary_clicked {
         return bar.pointer.map(Action::Menu);
     }
@@ -280,9 +321,12 @@ fn frame(ui: &mut Ui, maximized: bool) -> Option<Action> {
         ui.ctx.set(armed, false);
         return Some(Action::Move);
     }
-    if maximized {
-        return None;
-    }
+    (!maximized).then(|| edges(ui, size)).flatten()
+}
+
+/// Resizing by the edges of a window without native hit tests.
+fn edges(ui: &mut Ui, size: Vec2) -> Option<Action> {
+    let from = ui.ctx.input.press_origin;
     let id = ui.make_id("edge");
     let mut action = None;
     for r in [
@@ -313,20 +357,24 @@ pub fn strip(ctx: &mut Context, maximized: bool, native: bool) -> Option<Action>
     // Above modal scrims, so an open dialog never traps the window.
     let layer = ctx.layer(id, Order::Popup);
     let mut ui = Ui::new(ctx, layer, id, a);
+    let joined = ui.ctx.try_get::<Joined>(Id::new("chrome-joined")).and_then(|j| j.0);
+    ui.ctx.set(Id::new("chrome-joined"), Joined(None));
+    #[cfg(windows)]
+    if let Ok(mut j) = JOINED.lock() {
+        j.clone_from(&joined);
+    }
     let mut action = if native {
         None
     } else {
-        frame(&mut ui, maximized)
+        frame(&mut ui, maximized, joined.as_deref())
     };
-    text(
-        &mut ui,
-        rect(24., 7., 100., 26.),
-        "Kantify",
-        13.,
-        Weight::Bold,
-        text_color(),
-    );
-    let bar = rect(a.right() - 102., 8., 92., 26.);
+    let bar = if joined.is_some() {
+        // In the middle of the navigation bar, inside its frame.
+        rect(a.right() - BUTTONS - 16., 20., BUTTONS, 26.)
+    } else {
+        text(&mut ui, rect(24., 7., 100., 26.), "Kantify", 13., Weight::Bold, text_color());
+        rect(a.right() - 102., 8., BUTTONS, 26.)
+    };
     let over = ui.interact(ui.make_id("bar"), bar, Sense::Hover).hovered;
     let theme = css::active();
     let idle = theme.icon_color.unwrap_or_else(muted_color);
