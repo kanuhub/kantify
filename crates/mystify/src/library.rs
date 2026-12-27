@@ -737,9 +737,9 @@ impl Desk {
             return;
         }
         let (sort, view) = (self.extra.library_sort, self.extra.library_view);
-        let (item, rail_item) = if css::spotify() { (64., 64.) } else { (ITEM, RAIL_ITEM) };
+        let (item, rail_item) = if css::spotify() { (64., 44.) } else { (ITEM, RAIL_ITEM) };
         let (shape, h, cols) = match view {
-            _ if rail => (Shape::Cover(rail_item - if css::spotify() { 16. } else { 8. }), rail_item, 1),
+            _ if rail => (Shape::Cover(rail_item - if css::spotify() { 20. } else { 8. }), rail_item, 1),
             LibraryView::CompactList => (Shape::Line, LINE, 1),
             LibraryView::CompactGrid => {
                 let w = a.width() - 24.;

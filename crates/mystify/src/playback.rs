@@ -320,6 +320,28 @@ impl Desk {
     pub fn progress(&mut self, ui: &mut Ui, a: Rect) {
         let duration = self.audio.duration_ms.max(1);
         let mut pos = displayed_progress(self.audio.position_ms, duration, self.v.seek);
+        // The terminal bar is thin in height and takes the whole width, with the times on it.
+        if css::spotify() && a.height() < 20. {
+            let id = ui.make_id("seek-line");
+            let layer = ui.layer;
+            let r = ui.ctx.interact(id, a, ui.clip, layer, Sense::Drag);
+            ui.ctx.focusable(id);
+            ui.ctx.access_label(id, tr("Seek"));
+            if let Some(p) = r.pointer.filter(|_| r.held) {
+                pos = ((p.x - a.left()) / a.width()).clamp(0., 1.);
+                self.v.seek = Some(pos);
+            }
+            if r.released {
+                self.v.seek = None;
+                if self.audio.duration_ms > 0 {
+                    self.seek_active((duration as f32 * pos) as u64)
+                }
+            }
+            let at = (duration as f32 * pos) as u64;
+            let end = if self.extra.everyday.remaining { format!("−{}", format_ms(duration.saturating_sub(at))) } else { format_ms(duration) };
+            terminal::seek_line(ui, a, pos, &format!("{} / {end}", format_ms(at)));
+            return;
+        }
         let pad = if duration >= 3600000 { 62. } else { 46. };
         let b = sub(a, pad, 0., a.width() - 2. * pad, 32.);
         let r = ui.in_rect("seek", b, |ui| {

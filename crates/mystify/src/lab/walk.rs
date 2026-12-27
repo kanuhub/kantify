@@ -11,6 +11,7 @@ mod casting;
 mod discover;
 mod own_sections;
 mod own_themes;
+mod terminal_look;
 
 const NORMAL: (u32, u32) = (1340, 844);
 const SMALL: (u32, u32) = (760, 540);
@@ -1581,7 +1582,7 @@ async fn play_sound(w: &mut Walk, album: &str) {
     let page = w.desk().pages[&r].clone();
     let mut track = page.playback().expect("a playable page").2[1].clone();
     (track.uri, track.duration_ms) = (uri.into(), len as u64 * 1000 / rate as u64);
-    let file = local_files::LocalFile { uri: uri.into(), path, title: track.title.clone(), artist: String::new(), album: String::new(), duration_ms: track.duration_ms };
+    let file = local_files::LocalFile { uri: uri.into(), path, disc_number: Default::default(), track_number: Default::default(), title: track.title.clone(), artist: String::new(), album: String::new(), duration_ms: track.duration_ms };
     local_files::save_registry(&[file]).expect("a profile to write to");
     w.desk().start("Sound", uri, &[track], 0);
     w.wait().await;

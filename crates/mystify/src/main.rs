@@ -58,6 +58,7 @@ mod settings;
 mod shell;
 mod sidebar;
 mod skin;
+mod terminal;
 #[cfg(test)]
 mod smoke;
 mod spotify;
@@ -663,6 +664,14 @@ pub fn add_fonts(ctx: &mut Context) {
         }
     }
     ctx.text.set_locale(i18n::current().code());
+    for font in [
+        &include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf")[..],
+        include_bytes!("../../../assets/fonts/JetBrainsMono-Medium.ttf"),
+        include_bytes!("../../../assets/fonts/JetBrainsMono-SemiBold.ttf"),
+        include_bytes!("../../../assets/fonts/JetBrainsMono-Bold.ttf"),
+    ] {
+        ctx.text.add_font(font.to_vec());
+    }
     ctx.text.sans = themes::FONT.into();
     ctx.text.title = themes::TITLE_FONT.into();
     ctx.text.sans_companion = themes::CYRILLIC_FONT.into();
@@ -1018,6 +1027,7 @@ fn run_app() -> Result<(), String> {
         instance::Start::Existing => return Ok(()),
     };
     // Setup can be cancelled. Move the profile only when the player owns the lock.
+    terminal::first_start();
     let stored = std::fs::read(user_data::data_dir().join("interface.json"))
         .ok()
         .and_then(|b| serde_json::from_slice::<model::Extras>(&b).ok());

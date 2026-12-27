@@ -7,8 +7,9 @@ use pages::Head;
 use rust_glass::{geometry::lerp, paint::Feather};
 use shell::{PAGE_MIN, RAIL, SLIDE};
 
-const TOP: f32 = 64.;
-const BAR: f32 = 80.;
+/// Room for the bar on top and the one below, with their frames.
+const TOP: f32 = 66.;
+const BAR: f32 = 90.;
 /// From the edge of the page panel to what is on it.
 pub const SIDE: f32 = 24.;
 /// The panels. Themes change them, like the two below.
@@ -210,6 +211,16 @@ impl Desk {
         if pane > 0.001 && !mix_editor {
             slab("inspector", side, t.radius, has_bg).show(ctx, |ui| self.side_panel(ui));
         }
+        let calm = 1. - expand;
+        if !full_page {
+            terminal::frame(ctx, rect(gap, strip + 10., s.width() - 2. * gap, 46.), "Nav", calm);
+            terminal::frame(ctx, shelf, "Library", calm * hover_t);
+            terminal::frame(ctx, main, "Main", calm);
+            if pane > 0.001 && !mix_editor {
+                terminal::frame(ctx, side, "Sidebar", calm * pane);
+            }
+        }
+        terminal::frame(ctx, rect(gap, bottom + 12., s.width() - 2. * gap, BAR - 18.), "Playing", calm);
         self.inspector_edge(ctx, side, inspector_r.filter(|_| pane > 0.99 && !covers), inspector_room);
         self.playlist_find_bar(ctx, list_find_rect, list_find, 1.);
         self.recent_searches(ctx);
@@ -292,6 +303,10 @@ impl Desk {
         // In the background, which is below the page whichever of the two was drawn first.
         let radius = self.look.radius;
         let mut p = ctx.background();
+        if !self.has_background() {
+            p.fill(a, radius, panel_color().fade(shown));
+            return;
+        }
         if self.extra.theme == "custom" {
             let theme = css::active();
             let top = theme.bg_top.unwrap_or(panel_color());
@@ -331,25 +346,30 @@ impl Desk {
                 ui.painter().fill(a, 0., Color::black(0.32));
             }
             let w = a.width();
-            self.history_buttons(ui, sub(a, 12., 16., 72., 32.));
+            self.history_buttons(ui, sub(a, 18., 17., 72., 32.));
             let field = (w * 0.36).clamp(220., 474.);
-            let x = ((w - field - 56.) * 0.5).max(96.);
-            let b = sub(a, x, 8., 48., 48.);
+            let x = 112.;
+            let b = sub(a, x, 9., 48., 48.);
             let (r, h) = hit(ui, "Home", b, tr("Home"));
             let on = matches!(self.route, Route::Home(_));
-            ui.painter().fill(b.expand(h), Corner::Capsule, raised_color().lerp(hover_color(), h));
+            ui.painter().fill(b.shrink(8.), 0., Color::TRANSPARENT.lerp(hover_color(), h));
             ui.painter().icon(b.center(), 24., Icon::Home, if on { text_color() } else { muted_color().lerp(text_color(), h) });
             if r.clicked() {
                 self.visit(Route::home())
             }
-            ui.in_rect("find", sub(a, x + 56., 8., field, 48.), |ui| {
+            ui.in_rect("find", sub(a, x + 56., 9., field, 48.), |ui| {
                 let usual = std::mem::replace(&mut ui.ctx.theme.control_height, 48.);
+                // The field has no face of its own on the bar.
+                let face = ui.ctx.theme.regular;
+                ui.ctx.theme.regular.tint = Some(css::active().bg_top.unwrap_or(Color::BLACK));
+                ui.ctx.theme.regular.shadow = 0.;
                 self.search_box(ui, field, tr("What do you want to play?"));
+                ui.ctx.theme.regular = face;
                 ui.ctx.theme.control_height = usual
             });
             let right_of_search = x + 56. + field;
-            let mut x = w - 44.;
-            self.me(ui, sub(a, x, 16., 32., 32.));
+            let mut x = w - 54.;
+            self.me(ui, sub(a, x, 17., 32., 32.));
             x -= 40.;
             if icon(
                 ui,
@@ -455,20 +475,8 @@ impl Desk {
         if icon(ui, "unfold", b, Icon::Library, tr("Open library"), false) {
             self.fold_library(false)
         }
-        let pin_tip = if self.extra.auto_hide_sidebar {
-            tr("Pin sidebar")
-        } else {
-            tr("Auto-hide sidebar")
-        };
-        if icon(
-            ui,
-            "auto-hide-sidebar",
-            sub(a, a.width() * 0.5 - 17., 56., 34., 34.),
-            Icon::Pin,
-            pin_tip,
-            self.extra.auto_hide_sidebar,
-        ) {
-            self.toggle_auto_hide_sidebar();
+        if icon(ui, "create", sub(a, a.width() * 0.5 - 17., 56., 34., 34.), Icon::Plus, tr("Create playlist or folder"), false) {
+            self.popup(ui.ctx, Menu::Create)
         }
         let shift = self.spotify_rail_download(ui, a);
         self.items(ui, Rect { min: vec2(a.left(), a.top() + 96. + shift), max: a.max }, true)
@@ -494,9 +502,11 @@ impl Desk {
         if speaking {
             self.v.seek = None;
         }
-        let (mid, width) = self.bar_center(ui, a, 23., 722.);
+        // Inside the frame: the song and the controls on one line, the seek line below them.
+        let inner = rect(a.left() + self.look.gap + 8., a.top() + 16., a.width() - 2. * self.look.gap - 16., a.height() - 28.);
+        let (mid, width) = self.bar_center(ui, sub(inner, 0., 0., inner.width(), 40.), 3., 722.);
         let side = mid - width * 0.5;
-        let art = sub(a, 12., 12., 56., 56.);
+        let art = sub(inner, 0., 4., 32., 32.);
         self.now_cover(ui, art);
         let r = hit(ui, "expand", art, tr("Expand player")).0;
         if let Some(t) = self.audio.now_playing.clone().filter(library::can_drag_track) {
@@ -521,10 +531,10 @@ impl Desk {
             self.want_tempos(&t.uri, audio.upcoming.len(), ahead.chain([t.uri.as_str()]));
             None
         });
-        self.track_line_tempo(ui, sub(a, 80., 20., side - 88., 48.), 14., tempo.as_ref());
-        self.transport(ui, vec2(a.left() + mid, a.top() + 27.), 0.78);
+        self.track_line_tempo(ui, sub(inner, 40., 0., (side - 48.).max(40.), 40.), 11.5, tempo.as_ref());
+        self.transport(ui, vec2(inner.left() + mid, inner.top() + 20.), 0.7);
         if !speaking {
-            self.progress(ui, sub(a, mid - width * 0.5, 45., width, 32.));
+            self.progress(ui, sub(inner, 0., 43., inner.width(), 12.));
         }
     }
     // ----- page heads -----

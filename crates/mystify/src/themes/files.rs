@@ -264,8 +264,9 @@ impl Desk {
         }
         let own = self.themes.find(self.effective_theme());
         let font = own.and_then(|t| t.font.as_deref());
-        let title = own.and_then(|t| t.title_font.as_deref()).or(font).unwrap_or(TITLE_FONT);
-        let font = font.unwrap_or(FONT);
+        let (usual, usual_title) = if css::spotify() { (terminal::FONT, terminal::FONT) } else { (FONT, TITLE_FONT) };
+        let title = own.and_then(|t| t.title_font.as_deref()).or(font).unwrap_or(usual_title);
+        let font = font.unwrap_or(usual);
         if ctx.text.sans != font || ctx.text.title != title {
             (ctx.text.sans, ctx.text.title) = (font.to_owned(), title.to_owned());
             // Forgets text laid out in the font before.

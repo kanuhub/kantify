@@ -2,6 +2,7 @@
 
 ## What's new
 
+- A new terminal-style look.
 - Kantify is now its own app, with its own data folder. It can be installed next to Mystify.
 - New logo.
 - Updates now come from the Kantify releases.

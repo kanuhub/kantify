@@ -58,7 +58,7 @@ impl Look {
     pub fn of(skin: Skin) -> Self {
         match skin {
             Skin::Glass => Self::default(),
-            Skin::Spotify => Self { radius: 8., gap: 8., side: 320., row: 50., card: 155., space: 20., ..Self::default() },
+            Skin::Spotify => Self { radius: 2., gap: 10., side: 320., row: 50., card: 155., space: 20., ..Self::default() },
         }
     }
     /// With the sizes that the theme sets.
@@ -782,8 +782,12 @@ pub fn play_in(ui: &mut Ui, key: impl Hash, a: Rect, on: bool, loading: bool, pl
         .unwrap_or_else(ink_color)
         .fade(op);
     let (top, bottom, fg) = if plain && css::spotify() { (text_color(), text_color(), ink_color()) } else { (top, bottom, fg) };
+    // The terminal look has no disc behind the sign.
+    let (top, bottom, fg) = if css::spotify() && plain { (Color::TRANSPARENT, Color::TRANSPARENT, muted_color().lerp(text_color(), h)) } else { (top, bottom, fg) };
     let mut p = ui.painter();
-    p.shadow(b, Corner::Capsule, 12., Color::black(0.28 * op));
+    if !(css::spotify() && plain) {
+        p.shadow(b, Corner::Capsule, 12., Color::black(0.28 * op));
+    }
     p.gradient(b, Corner::Capsule, top, bottom, vec2(0.25, 1.));
     if !loading {
         for (i, k) in [(Icon::Pause, t), (Icon::Play, 1. - t)] {
@@ -977,7 +981,7 @@ pub fn page_title(ui: &mut Ui, s: &str) {
 
 /// Text size of a section title.
 pub fn section_size() -> f32 {
-    if css::spotify() { 21.5 } else { 20. }
+    if css::spotify() { 14. } else { 20. }
 }
 pub fn section_title(ui: &mut Ui, s: &str) {
     let a = row(ui, 32.);

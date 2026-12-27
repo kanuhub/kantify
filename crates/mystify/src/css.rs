@@ -100,33 +100,38 @@ impl CustomTheme {
     pub fn has_custom_bg(&self) -> bool {
         self.bg_top.is_some() || self.bg_bottom.is_some()
     }
-    /// Colors of the Spotify desktop app.
+    /// Colors of the terminal look.
     fn spotify() -> Self {
         let gray = |hex| Some(Color::hex(hex));
-        let (green, clear) = (Some(Color::hex(0x1ed760)), Some(Color::TRANSPARENT));
+        let (teal, clear) = (gray(0x35a79c), Some(Color::TRANSPARENT));
+        let (bg, square) = (gray(0x0f0f0f), Some(0.));
         Self {
-            bg_top: gray(0),
-            bg_bottom: gray(0),
+            bg_top: bg,
+            bg_bottom: bg,
             bg_glow: clear,
-            accent: green,
-            text: gray(0xffffff),
-            muted: gray(0xb3b3b3),
-            faint: gray(0x7c7c7c),
-            ink: gray(0),
-            button_bg: gray(0x2a2a2a),
-            button_hover_bg: gray(0x3a3a3a),
+            accent: teal,
+            text: gray(0xd4d3c9),
+            muted: gray(0x8a8a84),
+            faint: gray(0x5c5c5c),
+            ink: bg,
+            button_bg: gray(0x1a1811),
+            button_hover_bg: gray(0x2a2720),
             button_border: clear,
-            button_active_bg: gray(0xffffff),
-            button_active_color: gray(0),
-            play_bg: green,
-            play_color: gray(0),
+            button_active_bg: gray(0xcdccc2),
+            button_active_color: bg,
+            play_bg: clear,
+            play_color: gray(0x8a8a84),
             icon_hover_bg: clear,
-            surface_bg: gray(0x1f1f1f),
+            surface_bg: gray(0x17150f),
             surface_border: clear,
-            panel: gray(0x121212),
-            raised: gray(0x1f1f1f),
-            hover: gray(0x2a2a2a),
-            popup: gray(0x282828),
+            panel: bg,
+            raised: gray(0x1a1811),
+            hover: gray(0x26231a),
+            popup: gray(0x181818),
+            panel_radius: square,
+            card_radius: square,
+            button_radius: square,
+            cover_radius: square,
             ..Default::default()
         }
     }
