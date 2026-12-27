@@ -148,8 +148,8 @@ impl Desk {
         if prev_h > 0. {
             let r = rect(start.x, start.y, w, prev_h);
             let mut p = ui.painter();
-            p.fill(r, 16., Color::white(0.028));
-            p.stroke(r, 16., 1., Color::white(0.09));
+            p.fill(r, 16., tone(0.028));
+            p.stroke(r, 16., 1., tone(0.09));
         }
         ui.padded(vec2(14., 12.), |ui| {
             let old = ui.spacing;
@@ -218,7 +218,7 @@ impl Desk {
         }
         ui.space(8.);
         let sep = row(ui, 1.);
-        ui.painter().fill(sep, 0., Color::white(0.08));
+        ui.painter().fill(sep, 0., tone(0.08));
     }
 
     pub fn settings(&mut self, ui: &mut Ui) {
@@ -285,10 +285,10 @@ impl Desk {
         });
         if open {
             let mut p = ui.painter();
-            p.fill(a, 12., Color::white(0.03 + 0.04 * h));
+            p.fill(a, 12., tone(0.03 + 0.04 * h));
             p.stroke(a, 12., 1., accent_color().fade(0.35));
         } else if h > 0.01 {
-            ui.painter().fill(a, 12., Color::white(0.05 * h));
+            ui.painter().fill(a, 12., tone(0.05 * h));
         }
         right(ui, sub(b, 0., 0., b.width() - 30., 34.), state, 13.5, Weight::Medium, if open { accent_color().lerp(WHITE, 0.45) } else { MUTED });
         ui.painter().icon(
@@ -394,6 +394,7 @@ impl Desk {
                         this.v.lang_at = ui.ctx.time.max(0.001);
                         this.save();
                         crate::tray::refresh_language();
+                        this.v.last_tray = None;
                         // Spotify's own titles are in the old language.
                         this.pages.retain(|r, _| matches!(r, Route::Profile | Route::Library(_)));
                         this.loading.clear();
@@ -559,6 +560,11 @@ impl Desk {
                     this.save()
                 }
                 setting_hint(ui, tr("Songs follow each other without a pause."));
+                if this.setting_switch(ui, tr("Play only the songs found in a playlist"), !this.extra.search_plays_all) {
+                    this.extra.search_plays_all ^= true;
+                    this.save()
+                }
+                setting_hint(ui, tr("When you search in a playlist, Play and Shuffle use only the songs that match."));
                 let enabled = ui.enabled;
                 if this.audio.context_uri == mystify_core::dj::URI {
                     setting_hint(ui, tr("DJ controls the order of this set. Your playback settings return when you play something else."));
@@ -641,19 +647,37 @@ impl Desk {
             tr("Appearance"),
             tr("Layout, theme, zoom, and track list columns"),
             |this, ui| {
-                let a = row(ui, skin::cards_height(ui.available_width()));
-                if let Some(skin) = skin::cards(ui, a, this.extra.skin.or(Some(Skin::Glass))) {
-                    this.set_skin(ui.ctx, skin)
+                use skin::Choice;
+                let a = row(ui, skin::cards_height(ui.available_width(), Choice::ALL.len()));
+                let whole = this.whole_theme() || this.v.gallery;
+                let on = if whole { Choice::Themes } else { Choice::Layout(this.extra.skin.unwrap_or_default()) };
+                match skin::cards(ui, a, &Choice::ALL, Some(on)) {
+                    Some(Choice::Layout(skin)) => this.leave_gallery(ui.ctx, skin),
+                    Some(Choice::Themes) => this.v.gallery = true,
+                    None => (),
                 }
-                ui.space(4.);
                 if css::terminal() {
+                    ui.space(4.);
                     this.terminal_colors(ui);
                 }
-                let a = row(ui, 34.);
-                this.v.settings_find.mark(ui, a, tr("Theme"));
-                text(ui, a, tr("Theme"), 15., Weight::Semibold, WHITE);
-                right(ui, a, &this.theme_name(), 14., Weight::Medium, MUTED);
-                this.theme_settings(ui);
+                let searching = !this.v.settings_find.query.is_empty();
+                let head = |this: &mut Self, ui: &mut Ui, label: &str| {
+                    ui.space(4.);
+                    let a = row(ui, 34.);
+                    this.v.settings_find.mark(ui, a, label);
+                    text(ui, a, label, 15., Weight::Semibold, WHITE);
+                    right(ui, a, &this.theme_name(), 14., Weight::Medium, MUTED);
+                };
+                let gallery = whole || searching;
+                if gallery {
+                    head(this, ui, tr("Themes"));
+                    this.theme_gallery(ui);
+                }
+                if !gallery || searching {
+                    head(this, ui, tr("Colors"));
+                    this.theme_settings(ui);
+                }
+                this.background_settings(ui);
                 ui.space(4.);
                 this.zoom_level(ui);
                 // The bar of the other version always reaches over the whole window.
@@ -966,6 +990,7 @@ impl Desk {
                 let a = row(ui, 22.);
                 let l = clamp(ui, &folder, 12.5, Weight::Regular, (a.width() - 12.).max(40.), 1);
                 ui.painter().text(vec2(a.left() + 12., a.center().y - l.size.y * 0.5), &l, faint_color());
+                this.download_list(ui);
                 if let Some(exp) = this.v.export.as_ref() {
                     let (done, total, current, canceling) =
                         (exp.done, exp.total, exp.current.clone(), exp.canceling);
@@ -1158,8 +1183,8 @@ impl Desk {
         let w = ui.available_width();
         let a = row(ui, 98.);
         let mut p = ui.painter();
-        p.fill(a, 12., Color::white(0.052));
-        p.stroke(a, 12., 1., Color::white(0.07));
+        p.fill(a, 12., tone(0.052));
+        p.stroke(a, 12., 1., tone(0.07));
         self.v.settings_find.mark(ui, a, tr("Zoom level"));
         text(ui, sub(a, 15., 12., w - 158., 28.), tr("Zoom level"), 15., Weight::Medium, WHITE);
         let b = sub(a, 14., 48., w - 28., 34.);
@@ -1231,6 +1256,15 @@ fn cache_limit_index(mb: u64) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn album_animation_is_opt_in_and_persists() {
+        let mut extra: Extras = serde_json::from_str("{}").unwrap();
+        assert!(!extra.moving_background);
+        extra.moving_background = true;
+        let saved = serde_json::to_vec(&extra).unwrap();
+        assert!(serde_json::from_slice::<Extras>(&saved).unwrap().moving_background);
+    }
 
     #[test]
     fn settings_tabs_have_unique_labels_and_default_to_general() {

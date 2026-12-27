@@ -35,6 +35,7 @@ use rust_glass::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 #[cfg(windows)]
 use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
+    Graphics::Gdi::{GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST},
     UI::{
         HiDpi::GetDpiForWindow,
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
@@ -182,6 +183,31 @@ unsafe extern "system" fn test_frame(
 ) -> LRESULT {
     if msg == WM_NCDESTROY {
         let _ = RemoveWindowSubclass(hwnd, Some(test_frame), id);
+    }
+    if msg == WM_DPICHANGED && lp.0 != 0 {
+        let was_zoomed = IsZoomed(hwnd).as_bool();
+        let suggested = *(lp.0 as *const RECT);
+        let res = DefSubclassProc(hwnd, msg, wp, lp);
+        if was_zoomed && IsZoomed(hwnd).as_bool() {
+            let mon = MonitorFromRect(&suggested, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(mon, &mut mi).as_bool() {
+                let work = mi.rcWork;
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    work.left,
+                    work.top,
+                    work.right - work.left,
+                    work.bottom - work.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+            }
+        }
+        return res;
     }
     if msg == WM_WINDOWPOSCHANGING {
         desktop::before_move(hwnd, &*(lp.0 as *const WINDOWPOS));

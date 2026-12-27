@@ -5,6 +5,7 @@ use crate::{
 use rust_glass::{prelude::*, winit::window::Window};
 use mystify_core::user_data;
 use std::{
+    borrow::Cow,
     cell::{Cell, RefCell},
     collections::HashMap,
     path::{Path, PathBuf},
@@ -15,8 +16,74 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+/// What a theme can place or draw in another way. The first value of each is the usual one.
+#[derive(Clone, Copy)]
+pub enum Part {
+    /// The player of the Mystify layout goes under the search or stays at the bottom.
+    Player,
+    /// A panel of its own around that player.
+    PlayerFrame,
+    /// Names on the frames of panels.
+    PanelTitles,
+    Lists,
+    TitleCase,
+    PlayerCover,
+    /// The name of the album under the artists in the player.
+    PlayerAlbum,
+    /// The blurred cover behind the panels of the Mystify layout.
+    Backdrop,
+    /// The side of the window where the library is.
+    Library,
+}
+pub const PARTS: [(&str, &[&str]); 9] = [
+    ("--player", &["bottom", "top"]),
+    ("--player-frame", &["off", "on"]),
+    ("--panel-titles", &["off", "on"]),
+    ("--lists", &["plain", "lines", "stripes"]),
+    ("--title-case", &["normal", "upper", "lower"]),
+    ("--player-cover", &["square", "record"]),
+    ("--player-album", &["off", "on"]),
+    ("--backdrop", &["none", "cover", "moving"]),
+    ("--library", &["left", "right"]),
+];
+/// Which value of [`PARTS`] is set, for each of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Parts([Option<u8>; PARTS.len()]);
+impl Parts {
+    pub fn get(self, part: Part) -> usize {
+        self.0[part as usize].unwrap_or(0).into()
+    }
+    pub fn at(self, n: usize) -> usize {
+        self.0[n].unwrap_or(0).into()
+    }
+    fn set(&mut self, name: &str, value: &str) -> bool {
+        let Some(n) = PARTS.iter().position(|p| p.0 == name) else { return false };
+        let value = PARTS[n].1.iter().position(|v| v.eq_ignore_ascii_case(value.trim()));
+        self.0[n] = value.map(|v| v as u8).or(self.0[n]);
+        value.is_some()
+    }
+    fn or(self, base: Self) -> Self {
+        Self(std::array::from_fn(|n| self.0[n].or(base.0[n])))
+    }
+    /// The variables that are set, with their values.
+    pub fn written(self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        PARTS.iter().zip(self.0).filter_map(|((name, values), set)| Some((*name, values[usize::from(set?)])))
+    }
+}
+/// The title of a page or section as the theme writes it.
+pub fn cased(s: &str) -> Cow<'_, str> {
+    match active().parts.get(Part::TitleCase) {
+        1 => s.to_uppercase().into(),
+        2 => s.to_lowercase().into(),
+        _ => s.into(),
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CustomTheme {
+    pub parts: Parts,
+    /// How much of the color of a cover shows at the top of its page.
+    pub page_tint: Option<f32>,
     pub bg_top: Option<Color>,
     pub bg_bottom: Option<Color>,
     pub bg_glow: Option<Color>,
@@ -56,6 +123,8 @@ pub struct CustomTheme {
 
     /// Panels of the Spotify version.
     pub panel: Option<Color>,
+    /// A line around them.
+    pub panel_border: Option<Color>,
     /// Cards and fields on them.
     pub raised: Option<Color>,
     /// The same under the pointer.
@@ -99,6 +168,13 @@ impl Base {
 impl CustomTheme {
     pub fn has_custom_bg(&self) -> bool {
         self.bg_top.is_some() || self.bg_bottom.is_some()
+    }
+    /// Opaque theme colors cover the album unless CSS explicitly blends it in.
+    pub fn artwork_opacity(&self) -> f32 {
+        let solid = self.has_custom_bg()
+            && self.bg_top.is_none_or(|c| c.a >= 0.99)
+            && self.bg_bottom.is_none_or(|c| c.a >= 0.99);
+        self.wallpaper_opacity.unwrap_or(if solid && !backdrop() { 0. } else { 1. }).clamp(0., 1.)
     }
     /// Colors of the Spotify desktop app.
     fn spotify() -> Self {
@@ -167,7 +243,7 @@ impl CustomTheme {
         }
     }
     /// A theme that names only a few colors gets the others from them.
-    fn completed(self, skin: Skin) -> Self {
+    pub fn completed(self, skin: Skin) -> Self {
         let ink = self.ink.or(self.bg_bottom);
         let shared = Self { ink, play_bg: self.accent, play_color: ink, ..Default::default() };
         let rest = match skin {
@@ -184,16 +260,30 @@ impl CustomTheme {
         };
         self.over(rest)
     }
+    /// This theme with its colors a part of the way to those of `to`. `t` is 1 at the end.
+    pub fn toward(self, to: Self, t: f32) -> Self {
+        let ease = |from: Option<Color>, to: Option<Color>| {
+            let (Some(a), Some(b)) = (from, to) else { return to };
+            let far = [a.r - b.r, a.g - b.g, a.b - b.b, a.a - b.a].into_iter().map(f32::abs).fold(0., f32::max);
+            Some(if far < 0.004 { b } else { a.lerp(b, t) })
+        };
+        macro_rules! hues {
+            ($($field:ident)*) => { Self { $($field: ease(self.$field, to.$field),)* ..to } };
+        }
+        hues!(bg_top bg_bottom bg_glow accent text muted faint ink button_bg button_bg_bottom button_hover_bg button_color
+            button_border button_active_bg button_active_bg_bottom button_active_color play_bg play_bg_bottom play_color
+            icon_color icon_hover_bg surface_bg surface_bg_bottom surface_border panel panel_border raised hover popup)
+    }
     /// These colors, and those of `base` where there are none.
     pub fn over(self, base: Self) -> Self {
         macro_rules! merge {
             ($($field:ident)*) => { Self { $($field: self.$field.or(base.$field)),* } };
         }
-        merge!(bg_top bg_bottom bg_glow wallpaper_opacity bg_overlay_opacity accent text muted faint ink
+        merge!(parts page_tint bg_top bg_bottom bg_glow wallpaper_opacity bg_overlay_opacity accent text muted faint ink
             button_bg button_bg_bottom button_hover_bg button_color button_border button_opacity
             button_active_bg button_active_bg_bottom button_active_color play_bg play_bg_bottom play_color
             icon_color icon_hover_bg surface_bg surface_bg_bottom surface_border surface_opacity
-            glass_tint glass_opacity blur panel raised hover popup
+            glass_tint glass_opacity blur panel panel_border raised hover popup
             panel_radius card_radius button_radius cover_radius gap row_height cover_size)
     }
 }
@@ -202,6 +292,7 @@ thread_local! {
     static ACTIVE_THEME: RefCell<CustomTheme> = RefCell::new(CustomTheme::default());
     /// What the listener's own file says, without the colors of the version below it.
     static OWN: Cell<CustomTheme> = Cell::new(CustomTheme::default());
+    static LIGHT: Cell<bool> = const { Cell::new(false) };
     static SKIN: Cell<Skin> = const { Cell::new(Skin::Glass) };
     static TERMINAL_ACCENT: Cell<u32> = const { Cell::new(crate::terminal::ACCENT) };
     static BASE: Cell<Base> = const { Cell::new(Base::Plain) };
@@ -221,7 +312,13 @@ pub fn set_active(theme: CustomTheme) {
     } else if spotify() {
         theme = theme.over(CustomTheme::spotify())
     }
+    LIGHT.set(theme.bg_top.is_some_and(|c| c.luma() > 0.5));
     ACTIVE_THEME.with(|cell| *cell.borrow_mut() = theme);
+}
+
+/// Whether the theme has dark text on light surfaces.
+pub fn light() -> bool {
+    LIGHT.get()
 }
 
 /// Whether the flat layout is drawn, in Spotify's look or the terminal's.
@@ -238,6 +335,11 @@ pub fn set_terminal_accent(accent: Option<u32>) {
     if TERMINAL_ACCENT.replace(accent) != accent {
         set_active(OWN.get())
     }
+}
+
+/// Whether the blurred cover is behind the panels of the Mystify layout.
+pub fn backdrop() -> bool {
+    spotify() && active().parts.get(Part::Backdrop) > 0
 }
 
 pub fn set_skin(skin: Skin) {
@@ -261,6 +363,7 @@ pub fn set_added(theme: CustomTheme) {
 pub fn apply_to_context(ctx: &mut Context, default_accent: Color) {
     let t = active();
     ctx.theme.accent = t.accent.unwrap_or(default_accent);
+    ctx.theme.dark = !light();
     if let Some(tint) = t.glass_tint.or(t.glass_opacity) {
         ctx.theme.glass_tint = tint.clamp(0.0, 1.0);
     }
@@ -813,7 +916,16 @@ fn apply_var(t: &mut CustomTheme, name: &str, val: &str) -> bool {
         *slot = value.or(*slot);
         return value.is_some();
     }
+    if t.parts.set(name, val) {
+        return true;
+    }
     match name {
+        "--page-tint" => {
+            if let Some(v) = parse_opacity(val) {
+                t.page_tint = Some(v);
+                return true;
+            }
+        }
         "--bg-color" | "--background" | "--background-color" => {
             if let Some((top, bottom)) = parse_gradient(val) {
                 t.bg_top = Some(top);
@@ -1009,6 +1121,12 @@ fn apply_var(t: &mut CustomTheme, name: &str, val: &str) -> bool {
         "--panel" | "--panel-color" => {
             if let Some(c) = parse_color(val) {
                 t.panel = Some(c);
+                return true;
+            }
+        }
+        "--panel-border" => {
+            if let Some(c) = parse_color(val) {
+                t.panel_border = Some(c);
                 return true;
             }
         }
@@ -1562,6 +1680,25 @@ mod tests {
 
     fn approx(a: f32, b: f32) -> bool {
         (a - b).abs() < 0.02
+    }
+
+    #[test]
+    fn a_theme_arranges_the_app() {
+        let (theme, _) = parse_css_with_stats(":root { --player: top; --lists: Stripes; --title-case: sideways; --page-tint: 40% }");
+        assert_eq!((theme.parts.get(Part::Player), theme.parts.get(Part::Lists), theme.parts.get(Part::TitleCase)), (1, 2, 0));
+        assert_eq!(theme.parts.written().collect::<Vec<_>>(), [("--player", "top"), ("--lists", "stripes")]);
+        assert_eq!(theme.page_tint, Some(0.4));
+        let below = CustomTheme { parts: parse_css_with_stats(":root { --player: bottom; --panel-titles: on }").0.parts, ..Default::default() };
+        assert_eq!([Part::Player, Part::PanelTitles].map(|p| theme.over(below).parts.get(p)), [1, 1]);
+    }
+    #[test]
+    fn artwork_opacity_respects_solid_themes_and_css_overrides() {
+        let mut theme = CustomTheme::default();
+        assert_eq!(theme.artwork_opacity(), 1.);
+        theme.bg_top = Some(Color::BLACK);
+        assert_eq!(theme.artwork_opacity(), 0.);
+        theme.wallpaper_opacity = Some(0.25);
+        assert_eq!(theme.artwork_opacity(), 0.25);
     }
 
     #[test]

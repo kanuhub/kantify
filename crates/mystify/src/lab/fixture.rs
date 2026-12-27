@@ -372,7 +372,7 @@ fn build(r: &Route) -> Option<Page> {
             recent_artists: ARTISTS.iter().take(6).map(artist_card).collect(),
             ..Default::default()
         })),
-        Route::Files | Route::Listening | Route::Discover | Route::Extensions(_) => None,
+        Route::Files | Route::Listening | Route::Discover | Route::Extensions(_) | Route::LikedBy(_) => None,
     }
 }
 /// What Spotify would find similar to anything.
@@ -384,6 +384,14 @@ pub fn tempos(uris: &[String]) -> HashMap<String, mystify_core::mix::Tempo> {
     let of = |u: &String| {
         let n = u.bytes().fold(7u32, |n, b| n.wrapping_mul(31).wrapping_add(b as u32));
         mystify_core::mix::Tempo { bpm: 118. + (n % 16) as f32, key: format!("{}{}", n / 16 % 12 + 1, if n % 2 == 0 { "A" } else { "B" }), color: None }
+    };
+    uris.iter().map(|u| (u.clone(), of(u))).collect()
+}
+pub fn tags(uris: &[String]) -> HashMap<String, Vec<String>> {
+    const WORDS: [&str; 14] = ["chill", "indie rock", "sad", "electronic", "workout", "focus", "ambient", "happy", "party", "folk", "dream pop", "late night", "road trip", "acoustic"];
+    let of = |u: &String| {
+        let n = u.bytes().fold(7usize, |n, b| n.wrapping_mul(31).wrapping_add(b as usize));
+        [n % 5, n / 5 % 14, n / 70 % 14].map(|i| WORDS[i].to_owned()).to_vec()
     };
     uris.iter().map(|u| (u.clone(), of(u))).collect()
 }

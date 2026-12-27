@@ -639,7 +639,7 @@ impl Desk {
     /// White is what you set, violet is what plays.
     fn chart(&mut self, ui: &mut Ui, a: Rect, cfg: &mut EqConfig, dim: f32, held: &mut bool) -> bool {
         let indices: &[usize] = if self.extra.eq_pro { &ALL } else { &BASIC };
-        let graph = sub(a, 32., 24., a.width() - 32., 156.);
+        let graph = sub(a, 32., 24., a.width() - 32., (a.height() - 52.).max(96.));
         self.live_bars(ui, graph, indices);
         for (label, y) in [("dB", graph.top() - 24.), ("Hz", graph.bottom() + 6.)] {
             text(ui, rect(a.left(), y, 32., 20.), label, 12., Weight::Medium, MUTED);
@@ -786,6 +786,207 @@ impl Desk {
             ui.painter().gradient(rect(x - width * 0.5, floor - height, width, height),
                 Corner::Capsule, accent_color().lerp(WHITE, 0.36).fade(0.12 + 0.42 * level),
                 accent_color().fade(0.10), vec2(0., 1.));
+        }
+    }
+
+    /// Compact equalizer + live spectrum editor for the Full-Screen Mode popover.
+    pub fn stage_equalizer(&mut self, ui: &mut Ui) {
+        let inner = ui.available();
+        let w = inner.width();
+        let before = self.extra.profile();
+        let mut persist = false;
+        let mut held = false;
+
+        // Row 1: Title, Basic/Pro mode toggle, and master EQ switch.
+        let head = sub(inner, 0., 0., w, 34.);
+        text(ui, sub(head, 0., 0., (w - 196.).max(40.), 34.), tr("Equalizer"), 16.5, Weight::Bold, WHITE);
+        let mut mode = self.extra.eq_pro as usize;
+        let mode_labels = [tr("Basic"), tr("Pro")];
+        if ui
+            .in_rect("stage-eq-mode", sub(head, w - 186., 0., 126., 34.), |ui| {
+                ui.add(Segmented::new(&mut mode, &mode_labels).width(126.))
+            })
+            .changed()
+        {
+            self.extra.eq_pro = mode == 1;
+            self.extra.eq_name = None;
+        }
+        switch(ui, "stage-eq-switch", sub(head, w - 52., 0., 52., 34.), &mut self.extra.eq_enabled, tr("Equalizer"));
+
+        // Row 2: Preset picker, effect picker, undo, and flat reset.
+        let tools = sub(inner, 0., 42., w, 34.);
+        let saved = self
+            .extra
+            .eq_name
+            .as_ref()
+            .and_then(|name| self.extra.eq_saved.iter().position(|(n, _)| n == name));
+        let mut selected = match saved {
+            Some(k) => EQ_CUSTOM + k,
+            None if self.extra.eq_preset < EQ_CUSTOM => self.extra.eq_preset,
+            None => EQ_CUSTOM + self.extra.eq_saved.len(),
+        };
+        let has_undo = self.v.eq.undo.is_some();
+        let trailing = if has_undo { 74. } else { 36. };
+        let picker_room = (w - trailing - 8.).max(140.);
+        let preset_w = (picker_room * 0.56).clamp(110., 210.);
+        let effect_w = (picker_room - preset_w - 6.).max(86.);
+        let mut fits = |s: &str, room: f32| ui.ctx.measure(s, 13.5, Weight::Semibold).x <= preset_w - room;
+        let short_names: Vec<_> = self
+            .extra
+            .eq_saved
+            .iter()
+            .map(|(name, _)| {
+                let mut short = name.clone();
+                if !fits(name, 48.) {
+                    while !short.is_empty() && !fits(&short, 62.) {
+                        short.pop();
+                    }
+                    short.push('…');
+                }
+                short
+            })
+            .collect();
+        let mut options: Vec<_> = EQ_PRESETS.iter().map(|p| tr(p.0)).collect();
+        options.extend(short_names.iter().map(String::as_str));
+        if selected == options.len() {
+            options.push(tr("Custom"));
+        }
+        if picker(ui, "stage-eq-presets", sub(tools, 0., 0., preset_w, 34.), &mut selected, &options) {
+            self.extra.preset(selected);
+        }
+        let mut effect = EqEffect::from_index(self.extra.eq_effect as usize).index();
+        let effect_names: Vec<&str> = EqEffect::ALL.iter().map(|e| tr(e.label())).collect();
+        if picker(ui, "stage-eq-effect", sub(tools, preset_w + 6., 0., effect_w, 34.), &mut effect, &effect_names) {
+            self.extra.eq_effect = effect as u8;
+        }
+        let mut swapping = false;
+        if has_undo {
+            swapping = undo_button(ui, sub(tools, w - 72., 0., 34., 34.), self.v.eq.redo);
+            if swapping {
+                if let Some(previous) = self.v.eq.undo.take() {
+                    self.extra.restore_profile(previous);
+                }
+            }
+        }
+        if icon(ui, "stage-eq-reset", sub(tools, w - 34., 0., 34., 34.), Icon::Repeat, tr("Reset to flat"), false) {
+            self.extra.preset(0);
+        }
+
+        // Row 3: Live frequency spectrum analyzer behind draggable EQ band sliders / response plot.
+        let on = ui.ctx.animate_bool(ui.make_id("stage-eq-brightness"), self.extra.eq_enabled, Tuning::SMOOTH);
+        let mut cfg = self.extra.eq_config();
+        if self.chart(ui, sub(inner, 0., 82., w, 184.), &mut cfg, 0.48 + 0.52 * on, &mut held) {
+            self.extra.eq_gains = BASIC.map(|i| cfg.gains[i]);
+            if self.extra.eq_pro {
+                self.extra.eq_detail = DETAIL.map(|i| cfg.gains[i]);
+            }
+            self.extra.edited();
+        }
+
+        // Row 4: Full-screen ambient visualizer toggle, Response plot toggle, and Spectrum toggle.
+        let foot = sub(inner, 0., 272., w, 30.);
+        let vis_label = tr("Visualizer");
+        let vis_w = (ui.ctx.measure(vis_label, 12.5, Weight::Semibold).x + 28.).max(80.);
+        if chip(ui, "stage-eq-visualizer", sub(foot, 0., 0., vis_w, 28.), vis_label, 12.5, self.extra.stage_visualizer) {
+            self.extra.stage_visualizer ^= true;
+            if !self.extra.stage_visualizer {
+                self.v.stage.vis_levels.clear();
+            }
+            persist = true;
+        }
+        let spectrum = !self.extra.eq_no_spectrum;
+        let spectrum_label = tr("Spectrum");
+        let spectrum_w = (ui.ctx.measure(spectrum_label, 12.5, Weight::Semibold).x + 28.).max(78.);
+        let response_label = if self.v.eq.response { tr("Edit bands") } else { tr("Response") };
+        let response_w = (ui.ctx.measure(response_label, 12.5, Weight::Semibold).x + 28.).max(78.);
+        let spectrum_x = (w - spectrum_w).max(vis_w + 6.);
+        let response_x = (spectrum_x - 6. - response_w).max(vis_w + 6.);
+        if response_x + response_w <= spectrum_x - 4. {
+            if chip(ui, "stage-eq-response", sub(foot, response_x, 0., response_w, 28.), response_label, 12.5, self.v.eq.response) {
+                self.v.eq.response ^= true;
+                self.v.eq.levels.clear();
+                ui.ctx.request_repaint();
+            }
+        }
+        if chip(ui, "stage-eq-spectrum", sub(foot, spectrum_x, 0., spectrum_w, 28.), spectrum_label, 12.5, spectrum) {
+            self.extra.eq_no_spectrum = spectrum;
+            self.v.eq.levels.clear();
+            persist = true;
+        }
+
+        if before != self.extra.profile() {
+            if !self.v.eq.dragging {
+                self.v.eq.undo = Some(before);
+                self.v.eq.redo = swapping && !self.v.eq.redo;
+            }
+            self.player.equalizer().configure(self.extra.eq_config());
+            persist |= !held;
+            ui.ctx.request_repaint();
+        }
+        persist |= self.v.eq.dragging && !held;
+        self.v.eq.dragging = held;
+        if persist {
+            self.save()
+        }
+    }
+
+    /// Optional subtle ambient live frequency visualizer along the bottom edge of Full-Screen Mode.
+    pub fn stage_visualizer(&mut self, ui: &mut Ui, a: Rect, tint: Color) {
+        if !self.extra.stage_visualizer || self.remote_target().is_some() || a.width() < 120. || a.height() < 120. {
+            self.v.stage.vis_levels.clear();
+            return;
+        }
+        const BARS: usize = 48;
+        let live = self.audio.is_playing();
+        let awake = ui.ctx.animate_bool(ui.make_id("stage-vis-awake"), live, Tuning::SMOOTH).clamp(0., 1.);
+        let fresh = self.v.stage.vis_levels.len() != BARS;
+        self.v.stage.vis_levels.resize(BARS, 0.);
+        if live {
+            let period = if self.extra.eco || self.extra.reduce { 0.085 } else { 0.033 };
+            let t = ui.ctx.time;
+            if t - self.v.stage.vis_sampled >= period || fresh {
+                let edges: Vec<f32> = (0..=BARS)
+                    .map(|k| 28. * (15_000.0_f32 / 28.0).powf(k as f32 / BARS as f32))
+                    .collect();
+                self.v
+                    .stage
+                    .vis_spectrum
+                    .get_or_insert_with(Default::default)
+                    .read(self.player.equalizer(), &edges, &mut self.v.stage.vis_levels);
+                self.v.stage.vis_sampled = t;
+            }
+            ui.ctx.request_repaint_after(Duration::from_secs_f64((period - (t - self.v.stage.vis_sampled)).max(0.001)));
+        }
+        if awake <= 0.005 {
+            return;
+        }
+        let max_h = (a.height() * 0.16).clamp(34., 96.);
+        let span_w = (a.width() * 0.92).min(1180.);
+        let left = a.center().x - span_w * 0.5;
+        let floor = a.bottom();
+        let pitch = span_w / BARS as f32;
+        let bar_w = (pitch * 0.48).clamp(2.5, 9.);
+        for (i, &v) in self.v.stage.vis_levels.iter().enumerate() {
+            let u = (i as f32 + 0.5) / BARS as f32;
+            let taper = (u * std::f32::consts::PI).sin().max(0.).powf(0.45);
+            let target = if live { v } else { 0. };
+            let level = if self.extra.reduce {
+                target * awake
+            } else {
+                ui.ctx.animate(ui.make_id(("stage-vis", i)), target, Tuning::new(0.18, 0.95)) * awake
+            }
+            .clamp(0., 1.);
+            let height = (level * max_h * taper).max(2. * taper * awake);
+            let x = left + (i as f32 + 0.5) * pitch;
+            let top_col = tint.lerp(WHITE, 0.36).fade((0.08 + 0.28 * level) * taper);
+            let bot_col = tint.fade(0.02 * taper);
+            ui.painter().gradient(
+                rect(x - bar_w * 0.5, floor - height, bar_w, height),
+                Corner::Capsule,
+                top_col,
+                bot_col,
+                vec2(0., 1.),
+            );
         }
     }
 }

@@ -314,6 +314,8 @@ struct Run {
     file: String,
     name: String,
     code: Arc<str>,
+    /// Belongs to the chosen theme and only changes how the app looks.
+    theme: bool,
     network: bool,
     library: bool,
     playlists: bool,
@@ -363,6 +365,10 @@ struct Opened {
 }
 pub struct Extensions {
     pub list: Vec<Found>,
+    /// The script of the chosen theme.
+    theme: Option<Found>,
+    /// The colors on the screen, which follow those that are set.
+    shown: css::CustomTheme,
     runs: Vec<Run>,
     calls: (mpsc::Sender<(u64, Call)>, mpsc::Receiver<(u64, Call)>),
     /// Completed Spotify host bridge calls; drained on every tick (even when covered or minimized).
@@ -384,6 +390,8 @@ impl Default for Extensions {
     fn default() -> Self {
         Self {
             list: Vec::new(),
+            theme: None,
+            shown: Default::default(),
             runs: Vec::new(),
             calls: mpsc::channel(),
             replies: mpsc::channel(),
@@ -587,7 +595,9 @@ impl Extensions {
     }
     /// Starts and stops what the settings say, and starts again what has changed.
     fn follow(&mut self, enabled: &[Enabled]) {
-        let list = &self.list;
+        let theme = self.theme.as_ref().map(|f| Enabled { file: f.file.clone(), network: false, library: false, playlists: false });
+        let enabled: Vec<&Enabled> = enabled.iter().chain(&theme).collect();
+        let list: Vec<&Found> = self.list.iter().chain(&self.theme).collect();
         self.runs.retain(|r| {
             enabled
                 .iter()
@@ -598,7 +608,7 @@ impl Extensions {
             if self.runs.iter().any(|r| r.file == e.file) {
                 continue;
             }
-            let (Some(f), Some(told)) = (self.list.iter().find(|f| f.file == e.file), &self.told) else { continue };
+            let (Some(f), Some(told)) = (list.iter().find(|f| f.file == e.file), &self.told) else { continue };
             self.last += 1;
             let data = data_folder();
             let start = Start {
@@ -627,6 +637,7 @@ impl Extensions {
                 file: f.file.clone(),
                 name: f.meta.name.clone(),
                 code: f.code.clone(),
+                theme: theme.as_ref() == Some(e),
                 network: e.network,
                 library: e.library,
                 playlists: e.playlists,
@@ -646,8 +657,22 @@ impl Extensions {
             }
         }
     }
-    fn paint(&self) {
-        css::set_added(self.runs.iter().rev().fold(Default::default(), |all: css::CustomTheme, r| all.over(r.colors)))
+    /// Sets their colors, or a part of the way to them after `dt` seconds. Returns whether more is to come.
+    fn paint(&mut self, dt: Option<f32>, skin: Skin) -> bool {
+        let of = |theme: bool| self.runs.iter().rev().filter(move |r| r.theme == theme).map(|r| r.colors);
+        // Those of the theme are the lowest, and complete like the ones in its file.
+        let all = of(false).chain(of(true).map(|c| c.completed(skin))).fold(css::CustomTheme::default(), |all, c| all.over(c));
+        self.shown = dt.map_or(all, |dt| self.shown.toward(all, 1. - (-dt * 7.).exp()));
+        css::set_added(self.shown);
+        self.shown != all
+    }
+    /// Takes the script of the chosen theme.
+    fn set_theme(&mut self, theme: Option<&themes::files::Theme>) {
+        let script = theme.and_then(|t| Some((format!("theme-{}", t.id.replace(':', "-")), t.script.as_deref()?, &t.name)));
+        let known = self.theme.as_ref().map(|f| (f.file.as_str(), &*f.code, &f.meta.name));
+        if script.as_ref().map(|s| (s.0.as_str(), s.1, s.2)) != known {
+            self.theme = script.map(|(file, code, name)| Found { meta: Meta { name: name.clone(), ..Default::default() }, code: code.into(), file, bundled: false });
+        }
     }
     fn fetch(&mut self, run: u64, r: engine::Request) {
         let http = self.http.get_or_insert_with(client).clone();
@@ -822,6 +847,21 @@ fn song(t: &Track, color: Option<u32>) -> Value {
     })
 }
 
+/// What the script of a theme may ask for. Whoever picks a theme did not agree to more.
+fn only_looks(call: &Call) -> bool {
+    matches!(
+        call,
+        Call::Theme { .. }
+            | Call::Button(_)
+            | Call::RemoveButton { .. }
+            | Call::Keys { .. }
+            | Call::Notify { .. }
+            | Call::SettingsSchema { .. }
+            | Call::SettingsValue { .. }
+            | Call::Error { .. }
+    )
+}
+
 impl Desk {
     /// Lets extensions know what happened and does what they ask for. There is no `ctx` while the
     /// window is minimized.
@@ -831,7 +871,8 @@ impl Desk {
         }
         let viewing_extensions =
             matches!(self.route, Route::Settings | Route::Extensions(_)) && ctx.is_some();
-        if self.extra.extensions.is_empty() && self.extensions.runs.is_empty() && !viewing_extensions {
+        self.extensions.set_theme(self.themes.find(self.effective_theme()));
+        if self.extra.extensions.is_empty() && self.extensions.theme.is_none() && self.extensions.runs.is_empty() && !viewing_extensions {
             return;
         }
         self.extensions.look(Duration::from_secs(if viewing_extensions { 1 } else { 3 }));
@@ -853,7 +894,12 @@ impl Desk {
         for (run, call) in calls {
             self.extension_call(ctx.as_deref_mut(), run, call)
         }
-        self.extensions.paint();
+        let dt = ctx.as_ref().filter(|c| !c.theme.reduce_motion).map(|c| c.dt.min(0.1));
+        if self.extensions.paint(dt, self.extra.skin.unwrap_or_default()) {
+            if let Some(ctx) = ctx {
+                ctx.request_repaint()
+            }
+        }
     }
     fn tell_extensions(&mut self, audio: &PlayerState) {
         let liked = audio.now_playing.as_ref().is_some_and(|t| self.saved(&t.uri));
@@ -985,6 +1031,13 @@ impl Desk {
                 if let Some(ctx) = ctx {
                     ctx.toast(Some(Icon::Warning), tf("“{name}” has stopped. Settings shows why.", &[("name", &r.name)]))
                 }
+            }
+            return;
+        }
+        if r.theme && !only_looks(&call) {
+            r.error = Some("The script of a theme can only change how the app looks. Make an extension for the rest.".into());
+            if let Some(h) = &r.handle {
+                h.handled()
             }
             return;
         }

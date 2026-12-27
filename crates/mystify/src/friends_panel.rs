@@ -1,8 +1,9 @@
 //! Native right-hand Friend Activity panel matching Spotify / Spotifast.
 use super::*;
-use mystify_core::friends::{format_activity_age, is_listening_now, FriendActivity, FriendContextKind};
+use mystify_core::friends::{format_activity_age, is_collection_uri, FriendActivity, FriendContextKind};
 
 const FRIENDS_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
+const FRIENDS_UNFOCUSED_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
 impl Desk {
     /// Triggers a background fetch of the listener's Friend Activity feed.
@@ -27,14 +28,19 @@ impl Desk {
     /// Renders the Friend Activity list inside the right side panel.
     pub fn friends_pane(&mut self, ui: &mut Ui) {
         let now_ms = session::now_ms();
+        let interval = if ui.ctx.input.focused {
+            FRIENDS_REFRESH_INTERVAL
+        } else {
+            FRIENDS_UNFOCUSED_REFRESH_INTERVAL
+        };
         if self.v.pane == Pane::Friends {
             match self.friends_loaded_at {
                 None if !self.friends_loading => self.refresh_friends(false),
-                Some(at) if at.elapsed() >= FRIENDS_REFRESH_INTERVAL && !self.friends_loading => {
+                Some(at) if at.elapsed() >= interval && !self.friends_loading => {
                     self.refresh_friends(false);
                 }
                 Some(at) if !self.friends_loading => {
-                    let wait = FRIENDS_REFRESH_INTERVAL
+                    let wait = interval
                         .saturating_sub(at.elapsed())
                         .max(Duration::from_millis(200));
                     ui.ctx.request_repaint_after(wait);
@@ -48,8 +54,8 @@ impl Desk {
             return;
         }
 
-        if let Some(err) = self.friends_error.clone() {
-            if self.friends.is_empty() {
+        if self.friends.is_empty() {
+            if let Some(err) = self.friends_error.clone() {
                 state(
                     ui,
                     Icon::Warning,
@@ -60,7 +66,7 @@ impl Desk {
                 let retry = row(ui, 36.);
                 let b = sub(retry, (retry.width() - 120.) * 0.5, 0., 120., 32.);
                 let (r, h) = hit(ui, "friends-retry", b, tr("Try again"));
-                ui.painter().fill(b, Corner::Capsule, Color::white(0.10 + 0.08 * h));
+                ui.painter().fill(b, Corner::Capsule, tone(0.10 + 0.08 * h));
                 center(ui, b, tr("Try again"), 12.5, Weight::Semibold, WHITE);
                 if r.clicked() {
                     self.refresh_friends(true);
@@ -80,7 +86,7 @@ impl Desk {
             return;
         }
 
-        let list = self.friends.clone();
+        let list = Arc::clone(&self.friends);
         ScrollArea::new().id("friends-scroll").fade(6., 28.).show(ui, |ui| {
             ui.spacing = 4.;
             for (idx, friend) in list.iter().enumerate() {
@@ -91,9 +97,12 @@ impl Desk {
 
     fn friend_row(&mut self, ui: &mut Ui, idx: usize, friend: &FriendActivity, now_ms: u64) {
         let a = row(ui, 68.);
+        if !a.intersects(&ui.clip) {
+            return;
+        }
         let row_hovered = ui.ctx.input.pointer.is_some_and(|p| a.contains(p));
         if row_hovered {
-            ui.painter().fill(a, 10., Color::white(0.045));
+            ui.painter().fill(a, 10., tone(0.045));
         }
 
         // Circular avatar on the left (42x42) -> opens friend's profile.
@@ -140,7 +149,7 @@ impl Desk {
         };
         text(ui, name_rect, &friend.user.name, 13.2, Weight::Semibold, name_color);
 
-        if friend.playing || is_listening_now(friend.timestamp, now_ms) {
+        if friend.playing {
             const LEVELS: [f32; 4] = [0.6, 1.0, 0.45, 0.8];
             let base_x = a.right() - 24.;
             let base_y = a.top() + 24.;
@@ -253,7 +262,7 @@ impl Desk {
                 .min(ctx_max_w)
                 .max(16.);
             let ctx_rect = sub(a, text_x + 16., 45., ctx_w, 16.);
-            let ctx_route = if friend.context.uri.starts_with("spotify:collection:") {
+            let ctx_route = if is_collection_uri(&friend.context.uri) {
                 None
             } else {
                 Route::link(&friend.context.uri)

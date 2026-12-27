@@ -8,12 +8,25 @@ use crate::spclient::SpClient;
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const LISTENING_ACTIVITY_URL: &str =
     "https://spclient.wg.spotify.com/listening-activity/v1/feed";
 pub const BUDDYLIST_URL: &str = "https://spclient.wg.spotify.com/presence-view/v1/buddylist";
 const LISTENING_ACTIVITY_LIMIT: u32 = 50;
 const LISTENING_NOW_MS: u64 = 5 * 60 * 1000;
+const PROFILE_TTL: Duration = Duration::from_secs(30 * 60);
+const PLAYLIST_TTL: Duration = Duration::from_secs(30 * 60);
+const TRACK_TTL: Duration = Duration::from_secs(60 * 60);
+const NEGATIVE_TTL: Duration = Duration::from_secs(5 * 60);
+const CACHE_MAX_ENTRIES: usize = 256;
+
+/// Returns true for both global (`spotify:collection:*`) and user-scoped
+/// (`spotify:user:<id>:collection`) Liked Songs context URIs.
+pub fn is_collection_uri(uri: &str) -> bool {
+    uri.starts_with("spotify:collection:")
+        || (uri.starts_with("spotify:user:") && uri.ends_with(":collection"))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FriendContextKind {
@@ -25,7 +38,7 @@ pub enum FriendContextKind {
 
 impl FriendContextKind {
     pub fn from_uri(uri: &str) -> Self {
-        if uri.starts_with("spotify:playlist:") || uri.starts_with("spotify:collection:") {
+        if uri.starts_with("spotify:playlist:") || is_collection_uri(uri) {
             Self::Playlist
         } else if uri.starts_with("spotify:album:") {
             Self::Album
@@ -90,14 +103,76 @@ pub struct LiveActivity {
     pub timestamp_ms: u64,
 }
 
-fn profile_cache() -> &'static Mutex<HashMap<String, (String, String)>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, (String, String)>>> = OnceLock::new();
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CachedFriendTrack {
+    uri: String,
+    title: String,
+    artist_names: String,
+    primary_artist_uri: String,
+    artists: Vec<(String, String)>,
+    album_name: String,
+    album_uri: String,
+    image_url: String,
+}
+
+impl CachedFriendTrack {
+    fn from_track(track: &crate::catalog::Track) -> Self {
+        Self {
+            uri: track.uri.clone(),
+            title: track.title.clone(),
+            artist_names: track.artist_names.clone(),
+            primary_artist_uri: track.artists.first().map(|a| a.uri.clone()).unwrap_or_default(),
+            artists: track
+                .artists
+                .iter()
+                .map(|a| (a.uri.clone(), a.name.clone()))
+                .collect(),
+            album_name: track.album.as_ref().map(|a| a.name.clone()).unwrap_or_default(),
+            album_uri: track.album.as_ref().map(|a| a.uri.clone()).unwrap_or_default(),
+            image_url: track
+                .art
+                .sources
+                .first()
+                .map(|s| normalize_image_url(&s.url))
+                .unwrap_or_default(),
+        }
+    }
+}
+
+fn is_unavailable_track(track: &crate::catalog::Track) -> bool {
+    !track.playable && track.title == "Unavailable track" && track.artist_names == "Unavailable"
+}
+
+fn profile_cache() -> &'static Mutex<HashMap<String, (Instant, bool, (String, String))>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (Instant, bool, (String, String))>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn playlist_name_cache() -> &'static Mutex<HashMap<String, String>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+fn playlist_name_cache() -> &'static Mutex<HashMap<String, (Instant, Option<String>)>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (Instant, Option<String>)>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn track_cache() -> &'static Mutex<HashMap<String, (Instant, Option<CachedFriendTrack>)>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (Instant, Option<CachedFriendTrack>)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cache_entry_fresh<V>(entry: &(Instant, Option<V>), positive_ttl: Duration) -> bool {
+    let ttl = if entry.1.is_some() { positive_ttl } else { NEGATIVE_TTL };
+    entry.0.elapsed() < ttl
+}
+
+fn prune_opt_cache<V>(
+    map: &mut HashMap<String, (Instant, Option<V>)>,
+    positive_ttl: Duration,
+    max: usize,
+    incoming: usize,
+) {
+    map.retain(|_, entry| cache_entry_fresh(entry, positive_ttl));
+    if map.len() + incoming > max {
+        map.clear();
+    }
 }
 
 fn normalize_image_url(raw: &str) -> String {
@@ -402,12 +477,21 @@ async fn load_live_friends(api: &ApiClient, sp: &SpClient) -> Result<Vec<FriendA
         return Ok(Vec::new());
     }
 
-    let track_uris: Vec<String> = live
-        .iter()
-        .map(|entry| entry.track_uri.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
+    let missing_track_uris: Vec<String> = {
+        let guard = track_cache().lock().ok();
+        live.iter()
+            .map(|entry| entry.track_uri.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .filter(|uri| {
+                guard.as_ref().is_none_or(|cache| {
+                    cache
+                        .get(uri)
+                        .is_none_or(|entry| !cache_entry_fresh(entry, TRACK_TTL))
+                })
+            })
+            .collect()
+    };
     let missing_users: Vec<String> = {
         let guard = profile_cache().lock().ok();
         live.iter()
@@ -415,9 +499,12 @@ async fn load_live_friends(api: &ApiClient, sp: &SpClient) -> Result<Vec<FriendA
             .collect::<BTreeSet<_>>()
             .into_iter()
             .filter(|uri| {
-                guard
-                    .as_ref()
-                    .is_none_or(|cache| !cache.contains_key(uri))
+                guard.as_ref().is_none_or(|cache| {
+                    cache.get(uri).is_none_or(|(at, ok, _)| {
+                        let ttl = if *ok { PROFILE_TTL } else { NEGATIVE_TTL };
+                        at.elapsed() >= ttl
+                    })
+                })
             })
             .collect()
     };
@@ -428,17 +515,25 @@ async fn load_live_friends(api: &ApiClient, sp: &SpClient) -> Result<Vec<FriendA
             .collect::<BTreeSet<_>>()
             .into_iter()
             .filter(|id| {
-                guard
-                    .as_ref()
-                    .is_none_or(|cache| !cache.contains_key(id))
+                guard.as_ref().is_none_or(|cache| {
+                    cache
+                        .get(id)
+                        .is_none_or(|entry| !cache_entry_fresh(entry, PLAYLIST_TTL))
+                })
             })
             .collect()
     };
 
-    let tracks_fut = load_tracks(api, &track_uris);
+    let tracks_fut = async {
+        if missing_track_uris.is_empty() {
+            Vec::new()
+        } else {
+            load_tracks(api, &missing_track_uris).await
+        }
+    };
 
     let profiles_fut = async {
-        let mut results: Vec<(String, String, String)> = Vec::new();
+        let mut results: Vec<(String, bool, String, String)> = Vec::new();
         for chunk in missing_users.chunks(12) {
             let mut set = tokio::task::JoinSet::new();
             for user_uri in chunk {
@@ -446,24 +541,30 @@ async fn load_live_friends(api: &ApiClient, sp: &SpClient) -> Result<Vec<FriendA
                 let sp_c = sp.clone();
                 set.spawn(async move {
                     let username = user_id_from_uri(&uri).to_owned();
-                    let bytes = sp_c.profile_view_proto(&username, 0, 0, 0).await.ok()?;
-                    let profile = parse_profile_view(&bytes).ok()?;
-                    let name = if profile.display_name.trim().is_empty() {
-                        username
-                    } else {
-                        profile.display_name.trim().to_owned()
+                    let fetched = match sp_c.profile_view_proto(&username, 0, 0, 0).await {
+                        Ok(bytes) => parse_profile_view(&bytes).ok(),
+                        Err(_) => None,
                     };
-                    let image_url = profile
-                        .image
-                        .sources
-                        .first()
-                        .map(|s| normalize_image_url(&s.url))
-                        .unwrap_or_default();
-                    Some((uri, name, image_url))
+                    if let Some(profile) = fetched {
+                        let name = if profile.display_name.trim().is_empty() {
+                            username
+                        } else {
+                            profile.display_name.trim().to_owned()
+                        };
+                        let image_url = profile
+                            .image
+                            .sources
+                            .first()
+                            .map(|s| normalize_image_url(&s.url))
+                            .unwrap_or_default();
+                        (uri, true, name, image_url)
+                    } else {
+                        (uri, false, username, String::new())
+                    }
                 });
             }
             while let Some(res) = set.join_next().await {
-                if let Ok(Some(item)) = res {
+                if let Ok(item) = res {
                     results.push(item);
                 }
             }
@@ -472,7 +573,7 @@ async fn load_live_friends(api: &ApiClient, sp: &SpClient) -> Result<Vec<FriendA
     };
 
     let playlists_fut = async {
-        let mut results: Vec<(String, String)> = Vec::new();
+        let mut results: Vec<(String, Option<String>)> = Vec::new();
         for chunk in missing_playlists.chunks(12) {
             let mut set = tokio::task::JoinSet::new();
             for pid in chunk {
@@ -480,12 +581,12 @@ async fn load_live_friends(api: &ApiClient, sp: &SpClient) -> Result<Vec<FriendA
                 let api_c = api.clone();
                 let sp_c = sp.clone();
                 set.spawn(async move {
-                    let name = fetch_playlist_name(&api_c, &sp_c, &pid_c).await?;
-                    Some((pid_c, name))
+                    let name = fetch_playlist_name(&api_c, &sp_c, &pid_c).await;
+                    (pid_c, name)
                 });
             }
             while let Some(res) = set.join_next().await {
-                if let Ok(Some(item)) = res {
+                if let Ok(item) = res {
                     results.push(item);
                 }
             }
@@ -495,93 +596,130 @@ async fn load_live_friends(api: &ApiClient, sp: &SpClient) -> Result<Vec<FriendA
 
     let (tracks_vec, fetched_profiles, fetched_playlists) =
         tokio::join!(tracks_fut, profiles_fut, playlists_fut);
-    let tracks: HashMap<String, crate::catalog::Track> = tracks_vec
-        .into_iter()
-        .map(|t| (t.uri.clone(), t))
-        .collect();
+    let now = Instant::now();
+    let mut fetched_valid_tracks: HashMap<String, CachedFriendTrack> = HashMap::new();
+    if !tracks_vec.is_empty() {
+        if let Ok(mut guard) = track_cache().lock() {
+            prune_opt_cache(&mut guard, TRACK_TTL, CACHE_MAX_ENTRIES, tracks_vec.len());
+            for t in &tracks_vec {
+                if is_unavailable_track(t) {
+                    // Never overwrite a previously valid cached track with an unavailable stub.
+                    if !guard.get(&t.uri).is_some_and(|(_, existing)| existing.is_some()) {
+                        guard.insert(t.uri.clone(), (now, None));
+                    }
+                } else {
+                    let ct = CachedFriendTrack::from_track(t);
+                    guard.insert(ct.uri.clone(), (now, Some(ct.clone())));
+                    fetched_valid_tracks.insert(ct.uri.clone(), ct);
+                }
+            }
+        }
+    }
 
     if !fetched_profiles.is_empty() {
         if let Ok(mut guard) = profile_cache().lock() {
-            if guard.len() + fetched_profiles.len() > 256 {
+            guard.retain(|_, (at, ok, _)| {
+                let ttl = if *ok { PROFILE_TTL } else { NEGATIVE_TTL };
+                at.elapsed() < ttl
+            });
+            if guard.len() + fetched_profiles.len() > CACHE_MAX_ENTRIES {
                 guard.clear();
             }
-            for (uri, name, image_url) in fetched_profiles {
-                guard.insert(uri, (name, image_url));
+            for (uri, ok, name, image_url) in fetched_profiles {
+                if !ok && guard.get(&uri).is_some_and(|(_, prev_ok, _)| *prev_ok) {
+                    continue;
+                }
+                guard.insert(uri, (now, ok, (name, image_url)));
             }
         }
     }
     if !fetched_playlists.is_empty() {
         if let Ok(mut guard) = playlist_name_cache().lock() {
-            if guard.len() + fetched_playlists.len() > 256 {
-                guard.clear();
-            }
+            prune_opt_cache(&mut guard, PLAYLIST_TTL, CACHE_MAX_ENTRIES, fetched_playlists.len());
             for (pid, name) in fetched_playlists {
-                guard.insert(pid, name);
+                if name.is_none() && guard.get(&pid).is_some_and(|(_, prev)| prev.is_some()) {
+                    continue;
+                }
+                guard.insert(pid, (now, name));
             }
         }
     }
 
-    let profiles_snapshot = profile_cache()
-        .lock()
-        .map(|g| g.clone())
-        .unwrap_or_default();
-    let playlists_snapshot = playlist_name_cache()
-        .lock()
-        .map(|g| g.clone())
-        .unwrap_or_default();
+    let tracks_needed: HashMap<String, CachedFriendTrack> = {
+        let guard = track_cache().lock().ok();
+        live.iter()
+            .filter_map(|e| {
+                let ct = guard
+                    .as_ref()
+                    .and_then(|c| c.get(&e.track_uri).and_then(|(_, t)| t.clone()))
+                    .or_else(|| fetched_valid_tracks.remove(&e.track_uri))?;
+                Some((e.track_uri.clone(), ct))
+            })
+            .collect()
+    };
+    let profiles_needed: HashMap<String, (String, String)> = {
+        let guard = profile_cache().lock().ok();
+        live.iter()
+            .filter_map(|e| {
+                let val = guard
+                    .as_ref()
+                    .and_then(|c| c.get(&e.user_uri).map(|(_, _, v)| v.clone()))?;
+                Some((e.user_uri.clone(), val))
+            })
+            .collect()
+    };
+    let playlists_needed: HashMap<String, String> = {
+        let guard = playlist_name_cache().lock().ok();
+        live.iter()
+            .filter_map(|e| {
+                let pid = playlist_id_from_uri(&e.context_uri)?;
+                let name = guard
+                    .as_ref()
+                    .and_then(|c| c.get(pid).and_then(|(_, n)| n.clone()))?;
+                Some((pid.to_owned(), name))
+            })
+            .collect()
+    };
 
     let mut out = Vec::with_capacity(live.len());
     for entry in live {
-        let Some(track) = tracks.get(&entry.track_uri) else {
+        let Some(track) = tracks_needed.get(&entry.track_uri) else {
             continue;
         };
-        let (user_name, image_url) = profiles_snapshot
+        let (user_name, image_url) = profiles_needed
             .get(&entry.user_uri)
             .cloned()
             .unwrap_or_else(|| (user_id_from_uri(&entry.user_uri).to_owned(), String::new()));
 
-        let artist_name = track
-            .artists
-            .first()
-            .map(|a| a.name.clone())
-            .unwrap_or_else(|| track.artist_names.clone());
-        let artist_uri = track
-            .artists
-            .first()
-            .map(|a| a.uri.clone())
-            .unwrap_or_default();
-        let album_name = track
-            .album
-            .as_ref()
-            .map(|a| a.name.clone())
-            .unwrap_or_default();
-        let album_uri = track
-            .album
-            .as_ref()
-            .map(|a| a.uri.clone())
-            .unwrap_or_default();
-        let track_image = track
-            .art
-            .sources
-            .first()
-            .map(|s| normalize_image_url(&s.url))
-            .unwrap_or_default();
+        let artist_name = if !track.artist_names.trim().is_empty() {
+            track.artist_names.clone()
+        } else {
+            track
+                .artists
+                .first()
+                .map(|(_, n)| n.clone())
+                .unwrap_or_default()
+        };
+        let artist_uri = track.primary_artist_uri.clone();
+        let album_name = track.album_name.clone();
+        let album_uri = track.album_uri.clone();
+        let track_image = track.image_url.clone();
 
         let context_uri = if entry.context_uri.is_empty() {
             album_uri.clone()
         } else {
             entry.context_uri.clone()
         };
-        let context_name = if context_uri == "spotify:collection:tracks" {
+        let context_name = if is_collection_uri(&context_uri) {
             "Liked Songs".to_owned()
         } else if let Some(pid) = playlist_id_from_uri(&context_uri) {
-            playlists_snapshot.get(pid).cloned().unwrap_or_default()
+            playlists_needed.get(pid).cloned().unwrap_or_default()
         } else if context_uri == entry.track_uri {
             track.title.clone()
         } else if !album_uri.is_empty() && context_uri == album_uri {
             album_name.clone()
-        } else if let Some(artist) = track.artists.iter().find(|a| a.uri == context_uri) {
-            artist.name.clone()
+        } else if let Some((_, name)) = track.artists.iter().find(|(uri, _)| uri == &context_uri) {
+            name.clone()
         } else {
             String::new()
         };
@@ -646,7 +784,15 @@ async fn load_buddylist_fallback(
         return Ok(Vec::new());
     }
     let json: Value = serde_json::from_slice(&bytes)?;
-    Ok(parse_buddylist_json(&json))
+    let mut friends = parse_buddylist_json(&json);
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    for f in &mut friends {
+        f.playing = is_listening_now(f.timestamp, now_ms);
+    }
+    Ok(friends)
 }
 
 /// Loads the authenticated listener's Friend Activity feed, preferring the live
@@ -830,5 +976,95 @@ mod tests {
         assert_eq!(format_activity_age(now - 45 * 60_000, now), "45 min");
         assert_eq!(format_activity_age(now - 3 * 3_600_000, now), "3 hr");
         assert_eq!(format_activity_age(now - 2 * 86_400_000, now), "2 d");
+    }
+
+    #[test]
+    fn collection_uris_match_user_and_global_liked_songs() {
+        assert!(is_collection_uri("spotify:collection:tracks"));
+        assert!(is_collection_uri("spotify:user:alice:collection"));
+        assert!(!is_collection_uri("spotify:playlist:abc123"));
+        assert_eq!(
+            FriendContextKind::from_uri("spotify:user:alice:collection"),
+            FriendContextKind::Playlist
+        );
+    }
+
+    #[test]
+    fn unavailable_stub_is_detected_and_not_cached() {
+        let stub = crate::catalog::Track {
+            uri: "spotify:track:missing".to_owned(),
+            title: "Unavailable track".to_owned(),
+            artist_names: "Unavailable".to_owned(),
+            playable: false,
+            ..Default::default()
+        };
+        assert!(is_unavailable_track(&stub));
+        let real = crate::catalog::Track {
+            uri: "spotify:track:ok".to_owned(),
+            title: "Song".to_owned(),
+            artist_names: "Artist".to_owned(),
+            playable: true,
+            ..Default::default()
+        };
+        assert!(!is_unavailable_track(&real));
+    }
+
+    #[test]
+    fn cached_friend_track_preserves_all_artists_and_primary_uri() {
+        let track = crate::catalog::Track {
+            uri: "spotify:track:multi".to_owned(),
+            title: "Duet".to_owned(),
+            artist_names: "Artist A, Artist B".to_owned(),
+            artists: vec![
+                crate::catalog::ArtistRef {
+                    uri: "spotify:artist:a".to_owned(),
+                    name: "Artist A".to_owned(),
+                },
+                crate::catalog::ArtistRef {
+                    uri: "spotify:artist:b".to_owned(),
+                    name: "Artist B".to_owned(),
+                },
+            ],
+            playable: true,
+            ..Default::default()
+        };
+        let cached = CachedFriendTrack::from_track(&track);
+        assert_eq!(cached.artist_names, "Artist A, Artist B");
+        assert_eq!(cached.primary_artist_uri, "spotify:artist:a");
+        assert_eq!(cached.artists.len(), 2);
+    }
+
+    #[test]
+    fn live_activity_false_is_playing_stays_false_even_when_recent() {
+        let payload = json!({
+            "entities": [
+                {
+                    "userEntity": {
+                        "uri": "spotify:user:carla",
+                        "activity": {
+                            "entityUri": "spotify:track:t1",
+                            "contextUri": "spotify:user:carla:collection",
+                            "isPlaying": false,
+                            "timestamp": "2026-12-27T12:00:00Z"
+                        }
+                    }
+                }
+            ]
+        });
+        let parsed = parse_listening_activity_json(&payload).expect("valid payload");
+        assert_eq!(parsed.len(), 1);
+        assert!(!parsed[0].playing);
+        assert!(is_collection_uri(&parsed[0].context_uri));
+    }
+
+    #[test]
+    fn negative_cache_ttl_and_freshness_behave_correctly() {
+        let now = Instant::now();
+        let positive: (Instant, Option<String>) = (now, Some("Playlist".to_owned()));
+        let negative: (Instant, Option<String>) = (now, None);
+        assert!(cache_entry_fresh(&positive, PLAYLIST_TTL));
+        assert!(cache_entry_fresh(&negative, PLAYLIST_TTL));
+        let expired_neg: (Instant, Option<String>) = (now - NEGATIVE_TTL - Duration::from_secs(1), None);
+        assert!(!cache_entry_fresh(&expired_neg, PLAYLIST_TTL));
     }
 }

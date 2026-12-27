@@ -22,6 +22,7 @@ impl Desk {
             Event::SearchMore(r, group, offset, result) => self.search_more_loaded(ctx, r, group, offset, result),
             Event::Known(r, id, page) => self.page_known(ctx, r, id, page),
             Event::Page(r, id, result) => self.page_loaded(ctx, r, id, result),
+            Event::Tags(tags, last) => self.v.moods.loaded(tags, last),
             Event::Art(u, img, cached) => self.art.insert_with(ctx, u, img, cached),
             Event::Canvas(u, token, result) => self.canvas_found(ctx, &u, token, result),
             Event::Movie(u, token, frames) => self.canvas_decoded(ctx, &u, token, frames),
@@ -55,6 +56,11 @@ impl Desk {
             Event::Credits(uri, result) => self.credits_loaded(ctx, &uri, result),
             Event::ConnectTracks(requested, tracks) => self.remote_tracks_loaded(requested, tracks),
             Event::Earlier(tracks) => self.player.send(PlayerCommand::SetEarlier(tracks)),
+            Event::SaveLists(request, lists) => self.save_lists_found(request, lists),
+            Event::SaveContents(uri, contents) => {
+                self.v.list_contents.insert(uri, contents);
+            }
+            Event::SaveLoaded(request) => self.save_lists_loaded(request),
             Event::ExtensionTracks(run, id, tracks, to) => self.extension_tracks(run, id, tracks, to),
             Event::PickedExtension(Some(path)) => self.install_extension(ctx, std::path::Path::new(&path)),
             Event::PickedExtension(None) => (),
@@ -80,7 +86,7 @@ impl Desk {
                 self.friends_loaded_at = Some(Instant::now());
                 match result {
                     Ok(list) => {
-                        self.friends = list;
+                        self.friends = Arc::new(list);
                         self.friends_error = None;
                     }
                     Err(err) => {
@@ -297,6 +303,19 @@ impl Desk {
                 || Some(k) == self.v.restore.as_ref()
                 || Some(k) == self.v.pending_play.as_ref()
         });
+    }
+
+    /// Drops non-essential cached pages when the window is minimized or hidden.
+    pub fn trim_idle_pages(&mut self) {
+        let active_lyrics = self.audio.now_playing.as_ref().map(|t| t.uri.as_str());
+        let local_lyrics = self.local.now_playing.as_ref().map(|t| t.uri.as_str());
+        self.pages.retain(|k, _| {
+            *k == self.route
+                || matches!(k, Route::Profile | Route::Home(_) | Route::Library(_) | Route::Releases)
+                || matches!(k, Route::Lyrics(u) if active_lyrics == Some(u.as_str()) || local_lyrics == Some(u.as_str()))
+                || k.uri() == LIKED
+        });
+        self.pages.shrink_to_fit();
     }
 
     fn remember_likes(&mut self, list: &PlaylistPage) {

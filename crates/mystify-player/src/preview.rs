@@ -9,7 +9,7 @@ pub(super) struct Preview {
     requested: Instant,
     pub(super) running: bool,
     incoming: bool,
-    lead_in: bool,
+    start_ms: u64,
 }
 
 impl Engine {
@@ -93,7 +93,7 @@ impl Engine {
                 .is_none_or(|out| out.update_blend(blend, true))
             {
                 p.blend = blend;
-                p.lead_in = false;
+                p.start_ms = blend.leave_ms;
                 p.requested = Instant::now();
                 return;
             }
@@ -113,16 +113,21 @@ impl Engine {
         for (uri, _) in &songs {
             self.prefetch_uri(uri);
         }
-        self.preview = Some(Preview {
+        let preview = Preview {
             songs,
             blend,
             output: None,
             requested: Instant::now(),
             running: false,
             incoming: false,
-            lead_in,
-        });
-        self.state.mix_preview = Some(0.);
+            start_ms: if lead_in {
+                blend.leave_ms.saturating_sub(MIX_PREVIEW_LEAD_MS)
+            } else {
+                blend.leave_ms
+            },
+        };
+        self.state.mix_preview = preview.progress(preview.start_ms);
+        self.preview = Some(preview);
         self.publish();
     }
 
@@ -194,6 +199,18 @@ impl Engine {
 }
 
 impl Preview {
+    /// The output clock switches from the outgoing song to the incoming one at handover.
+    fn progress(&self, position_ms: u64) -> Option<f32> {
+        let b = self.blend;
+        let elapsed = if self.incoming {
+            position_ms.saturating_sub(b.enter_ms) as f32 / b.speed.max(0.01)
+        } else {
+            -(b.leave_ms.saturating_sub(position_ms.max(self.start_ms)) as f32)
+        };
+        (elapsed < b.length_ms as f32 + MIX_PREVIEW_TAIL_MS as f32)
+            .then(|| elapsed / b.length_ms.max(1) as f32)
+    }
+
     fn tick(
         &mut self,
         cache: &AudioCache,
@@ -209,7 +226,7 @@ impl Preview {
         }
         if self.output.is_none() {
             if self.songs.iter().any(|(uri, _)| loader.loading(uri)) {
-                return Ok(Some(0.));
+                return Ok(self.progress(self.start_ms));
             }
             let decoder = |uri: &str| {
                 if let Some(path) = mystify_core::local_files::is_local_uri(uri)
@@ -226,10 +243,7 @@ impl Preview {
             };
             let [(a, first), (c, second)] = &self.songs;
             let output = AudioOutput::cue_decoder(decoder(a)?, *first, device, eq, volume)?;
-            output.seek_ms(
-                b.leave_ms
-                    .saturating_sub(if self.lead_in { 3000 } else { 0 }),
-            )?;
+            output.seek_ms(self.start_ms)?;
             if !output.blend_into(decoder(c)?, *second, b) {
                 return Err("Transition preview unavailable".into());
             }
@@ -252,12 +266,6 @@ impl Preview {
             self.running = true;
         }
         self.incoming |= out.take_handover();
-        if !self.incoming {
-            return Ok(Some(0.));
-        }
-        let position = out.position_ms();
-        let elapsed = position.saturating_sub(b.enter_ms) as f32 / b.speed.max(0.01);
-        Ok((elapsed < b.length_ms as f32 + 1500.)
-            .then(|| (elapsed / b.length_ms.max(1) as f32).min(1.)))
+        Ok(self.progress(out.position_ms()))
     }
 }

@@ -1092,6 +1092,33 @@
     for (const name of ["React", "ReactDOM", "ReactDOMServer", "ReactComponent", "ReactHook", "ReactQuery", "ReactFlipToolkit", "Tippy", "TippyProps", "GraphQL", "Snackbar", "Locale", "classnames", "getAudioData", "colorExtractor"])
         define(api, name, pageOnly(`Spicetify.${name}`));
 
+    // ---- Colors for themes ---------------------------------------------------------------------
+    const rgb = (color) => {
+        const m = /^#([0-9a-f]{6})$/i.exec(color);
+        if (!m) throw new TypeError(`${color} is not a color like #ff8800`);
+        return [16, 8, 0].map((n) => (parseInt(m[1], 16) >> n) & 255);
+    };
+    const hex = (parts) => "#" + parts.map((v) => Math.round(Math.min(255, Math.max(0, v))).toString(16).padStart(2, "0")).join("");
+    const hsl = (color) => {
+        const [r, g, b] = rgb(color).map((v) => v / 255);
+        const most = Math.max(r, g, b), far = most - Math.min(r, g, b), l = most - far / 2;
+        if (!far) return [0, 0, l];
+        const h = most === r ? ((g - b) / far + 6) % 6 : most === g ? (b - r) / far + 2 : (r - g) / far + 4;
+        return [h / 6, far / (1 - Math.abs(2 * l - 1)), l];
+    };
+    const fromHsl = (h, s, l) => hex([0, 8, 4].map((n) => {
+        const k = (n + h * 12) % 12;
+        return 255 * (l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1)));
+    }));
+    const luminance = (color) => {
+        const [r, g, b] = rgb(color).map((v) => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const contrast = (a, b) => {
+        const [low, high] = [luminance(a), luminance(b)].sort((x, y) => x - y);
+        return (high + 0.05) / (low + 0.05);
+    };
+
     /** What only this app has. */
     const Mystify = Object.create(api);
     Mystify.version = info.version;
@@ -1101,6 +1128,26 @@
         /** Colors by the names of the variables in custom.css, such as { accent: "#ff8800", bgTop: "#000" }. */
         set: (colors) => act("theme", { colors: Object.fromEntries(Object.entries(colors).map(([k, v]) => [k.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase()).replace(/^-+/, ""), String(v)])) }),
         reset: () => act("theme", { colors: null }),
+        /** A color between two others. `t` is 0 for `a` and 1 for `b`. */
+        mix: (a, b, t) => hex(rgb(a).map((v, n) => v + (rgb(b)[n] - v) * t)),
+        /** The same color with another lightness, from 0 to 1, and at most this saturation. */
+        shade: (color, lightness, saturation = 1) => {
+            const [h, s] = hsl(color);
+            return fromHsl(h, Math.min(s, saturation), lightness);
+        },
+        /** A color by its hue in degrees, with saturation and lightness from 0 to 1. */
+        hsl: (hue, saturation, lightness) => fromHsl((((hue % 360) + 360) % 360) / 360, saturation, lightness),
+        /** How well one color can be read on another, from 1 to 21. Text needs 4.5. */
+        contrast,
+        /** `color` as light or dark as it has to be to be read on `on`. */
+        readable: (color, on, least = 4.5) => {
+            const to = luminance(on) < 0.18 ? "#ffffff" : "#000000";
+            for (let t = 0; t < 1; t += 0.05) {
+                const c = Mystify.theme.mix(color, to, t);
+                if (contrast(c, on) >= least) return c;
+            }
+            return to;
+        },
     };
     Mystify.settings = settingsApi;
     Mystify.ui = {
@@ -1182,6 +1229,8 @@
         state({ state }) {
             const { before, changed } = update(state);
             if (changed) emit("songchange", Player.data);
+            // A cover can be read a moment after its song starts.
+            if (changed || before.item?.color !== now.item?.color) emit("colorchange", now.item?.color ?? null);
             if (before.playing !== now.playing) emit("onplaypause", Player.data);
             if (before.page !== now.page) for (const fn of [...pages]) run(fn, History.location);
         },

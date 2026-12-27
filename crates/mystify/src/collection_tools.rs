@@ -1,6 +1,7 @@
 //! Local shortcuts and transient state shared by the library, menus and player.
 use super::*;
 use changes::Change;
+use std::{rc::Rc, sync::Weak};
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -38,7 +39,76 @@ pub struct View {
     pub target_y: Option<f32>,
     pub highlight: Option<(String, usize, f64)>,
     pub lyrics: LyricSearch,
-    stats: Option<(std::sync::Weak<Page>, String)>,
+    stats: Option<(Weak<Page>, String)>,
+    artist_likes: Option<Rc<ArtistLikes>>,
+}
+
+/// Indices into Liked Songs, in collection order. A weak reference keeps the cache valid
+/// only until a refresh, an optimistic edit (Arc::make_mut), or a rollback replaces the page.
+pub struct ArtistLikes {
+    source: Weak<Page>,
+    artist: String,
+    name: String,
+    pub order: Vec<usize>,
+    pub releases: usize,
+}
+
+impl ArtistLikes {
+    pub fn title(&self) -> String {
+        if self.name.is_empty() {
+            tr("Liked Songs").into()
+        } else {
+            tf("Liked Songs by {artist}", &[("artist", &self.name)])
+        }
+    }
+
+    pub fn context(&self) -> String {
+        format!("{LIKED_BY}{}", self.artist)
+    }
+
+    pub fn tracks(&self, list: &PlaylistPage) -> Vec<Track> {
+        self.order.iter().map(|&i| list.tracks[i].clone()).collect()
+    }
+}
+
+impl View {
+    pub fn artist_likes(&mut self, artist: &str, page: &Arc<Page>) -> Option<Rc<ArtistLikes>> {
+        if artist.is_empty() {
+            return None;
+        }
+        let Page::List(list) = page.as_ref() else { return None };
+        let source = Arc::downgrade(page);
+        if let Some(likes) = &self.artist_likes {
+            if likes.artist == artist && likes.source.ptr_eq(&source) {
+                return Some(likes.clone());
+            }
+        }
+        let mut order = Vec::new();
+        let mut releases = HashSet::new();
+        let mut name = String::new();
+        for (i, t) in list.tracks.iter().enumerate() {
+            if !t.uri.starts_with("spotify:track:") {
+                continue;
+            }
+            let Some(credit) = t.artists.iter().find(|a| a.uri == artist) else { continue };
+            if name.is_empty() {
+                name.clone_from(&credit.name);
+            }
+            order.push(i);
+            if let Some(album) = t.album.as_ref().filter(|a| !a.uri.is_empty()) {
+                releases.insert(&album.uri);
+            }
+        }
+        let likes = Rc::new(ArtistLikes {
+            source,
+            artist: artist.into(),
+            name,
+            order,
+            releases: releases.len(),
+        });
+        self.artist_likes = Some(likes.clone());
+        Some(likes)
+    }
 }
 
 #[derive(Default)]
@@ -47,6 +117,10 @@ pub struct LyricSearch {
     pub query: String,
     pub open: bool,
     pub focus: bool,
+    /// The panel with the timing of the song.
+    pub offset_open: bool,
+    pub offset_input: String,
+    pub offset_focus: bool,
 }
 
 pub struct Jump {
@@ -157,7 +231,8 @@ impl Desk {
             Route::link(source)
                 .filter(|r| {
                     let u = r.uri();
-                    (u == LIKED
+                    (matches!(r, Route::LikedBy(_))
+                        || u == LIKED
                         || u.starts_with("spotify:playlist:")
                         || u.starts_with("spotify:album:")
                         || u.starts_with("spotify:artist:")

@@ -30,6 +30,10 @@ const MAX_AUTO_SKIPS: u8 = 8;
 const BLEND_FETCH_MS: u64 = 20_000;
 const BLEND_OPEN_MS: u64 = 8_000;
 
+/// Audio around the overlap included when listening to a transition in the editor.
+pub const MIX_PREVIEW_LEAD_MS: u64 = 3_000;
+pub const MIX_PREVIEW_TAIL_MS: u64 = 1_500;
+
 /// What mixers show next to the volume of the stream.
 fn stream_title(track: &Track) -> String {
     match track.artist_names.as_str() {
@@ -42,11 +46,16 @@ fn license_restricted(err: &SpotifyError) -> bool {
     matches!(err, SpotifyError::Status { status, .. } if *status == 403)
 }
 
-/// Typical tracks are decoded from memory so disk contention cannot stall the
-/// playback worker; long files above the limit stay file-backed.
-const CACHE_MEMORY_LIMIT: u64 = 64 * 1024 * 1024;
+/// Only small tracks are buffered completely in RAM. Larger tracks (all Ogg
+/// 320 kbps and Lossless FLAC files) stream directly from the OS-cached file
+/// so playback and crossfade pre-opening do not hold 20-45 MB copies in heap.
+const CACHE_MEMORY_LIMIT: u64 = 2 * 1024 * 1024;
 
-fn cached_decoder(uri: &str, mut file: std::fs::File) -> Result<StreamDecoder, String> {
+fn cached_decoder(
+    uri: &str,
+    mut file: std::fs::File,
+    reopen: impl FnOnce() -> Option<std::fs::File>,
+) -> Result<StreamDecoder, String> {
     use std::io::{Read, Seek, SeekFrom};
     let len = file.metadata().map(|m| m.len()).unwrap_or(u64::MAX);
     if len <= CACHE_MEMORY_LIMIT {
@@ -61,7 +70,14 @@ fn cached_decoder(uri: &str, mut file: std::fs::File) -> Result<StreamDecoder, S
             return Err("audio cache seek failed".into());
         }
     }
-    StreamDecoder::cached(file)
+    let mut decoder = StreamDecoder::cached(file)?;
+    decoder.loudness = decoder.loudness.or_else(|| {
+        measured(uri, || {
+            let fresh = reopen().ok_or_else(|| "audio cache reopen failed".to_string())?;
+            StreamDecoder::cached(fresh)
+        })
+    });
+    Ok(decoder)
 }
 
 fn local_decoder(uri: &str, path: &std::path::Path) -> Result<StreamDecoder, String> {
@@ -158,7 +174,8 @@ pub struct PlayerState {
     pub mixing: bool,
     /// Once the bar shows B, A is still audible and its transition is editable.
     pub mixing_from: Option<(String, Blend)>,
-    /// Progress of a temporary editor audition, independent of the queue and seek bar.
+    /// Editor audition in overlap lengths, independent of the queue and seek bar.
+    /// The lead-in is negative, the overlap runs from 0 to 1, and the tail exceeds 1.
     pub mix_preview: Option<f32>,
     pub position_ms: u64,
     /// Changes on every track start, even for two occurrences of the same URI.

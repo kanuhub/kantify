@@ -52,7 +52,7 @@ modules. Use `Mystify.settings` for native extension settings in **Settings → 
 | | |
 |---|---|
 | `Player.data` | The song (`item`), its `context`, `nextItems`, `isPaused`, `shuffle`, `repeat`. `null` without a song. `item.color` is the color of the cover. |
-| `Player.addEventListener(type, fn)` | `songchange`, `onplaypause`, `onprogress` (`event.data` is in milliseconds). `removeEventListener` as well. |
+| `Player.addEventListener(type, fn)` | `songchange`, `colorchange` (the color of the cover is known or another one), `onplaypause`, `onprogress` (`event.data` is in milliseconds). `removeEventListener` as well. |
 | `Player.play()` `pause()` `togglePlay()` `next()` `back()` `isPlaying()` | |
 | `Player.seek(to)` | Up to 1 is a part of the song, more are milliseconds. Also `skipForward(ms)`, `skipBack(ms)`. |
 | `Player.getProgress()` `getProgressPercent()` `getDuration()` `formatTime(ms)` | |
@@ -80,6 +80,7 @@ modules. Use `Mystify.settings` for native extension settings in **Settings → 
 | `Platform.ClipboardAPI.copy(text)` | |
 | `URI.fromString(…)`, `URI.isTrack(uri)`, … | |
 | `Mystify.theme.set({ accent: "#ff8800", bgTop: "#000" })`*, `theme.reset()`* | The names are those of the variables of a [theme](https://github.com/Angelydapeely56/Mystify/blob/main/docs/themes.md#variables), such as `--bg-top`. Sizes work as well: `{ buttonRadius: "6px" }`. |
+| `Mystify.theme.readable(color, on)`, `shade`, `mix`, `hsl`, `contrast`* | Help with colors. The [themes page](https://github.com/Angelydapeely56/Mystify/blob/main/docs/themes.md#scripts) explains them. |
 | `fetch(url, { method, headers, body, signal })`, `CosmosAsync.get(url)` | Needs `// @permission network`. |
 | `URL`, `URLSearchParams`, `AbortController`, `structuredClone`, `DOMException`, `atob`/`btoa`, `setTimeout`, `setInterval`, `console`, `Promise`, `async`/`await` | |
 

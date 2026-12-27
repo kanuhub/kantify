@@ -781,8 +781,9 @@ mod imp {
                     PostMessageW, RegisterWindowMessageW, SendMessageTimeoutW, SendMessageW,
                     SetForegroundWindow, TrackPopupMenu, HICON, ICON_SMALL, IDI_APPLICATION,
                     MF_SEPARATOR, MF_STRING, SMTO_ABORTIFHUNG, TPM_BOTTOMALIGN, TPM_RETURNCMD,
-                    TPM_RIGHTBUTTON, WM_CLOSE, WM_COMMAND, WM_GETICON, WM_LBUTTONDBLCLK,
-                    WM_LBUTTONUP, WM_NCDESTROY, WM_NULL, WM_RBUTTONUP,
+                    TPM_RIGHTBUTTON, WM_CLOSE, WM_COMMAND, WM_DPICHANGED, WM_ENTERSIZEMOVE,
+                    WM_EXITSIZEMOVE, WM_GETICON, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCDESTROY,
+                    WM_NULL, WM_RBUTTONUP, WM_WINDOWPOSCHANGED,
                 },
             },
         },
@@ -995,6 +996,19 @@ mod imp {
         if taskbar != 0 && msg == taskbar {
             ACTIVE.store(add_icon(), Ordering::Relaxed);
             return LRESULT(0);
+        }
+        if msg == WM_ENTERSIZEMOVE {
+            thumbnail::enter_size_move();
+        }
+        if msg == WM_EXITSIZEMOVE {
+            let res = DefSubclassProc(window, msg, wp, lp);
+            thumbnail::exit_size_move(window);
+            return res;
+        }
+        if msg == WM_DPICHANGED || msg == WM_WINDOWPOSCHANGED {
+            let res = DefSubclassProc(window, msg, wp, lp);
+            thumbnail::sync_monitor(window);
+            return res;
         }
         if msg == WM_NCDESTROY {
             thumbnail::reset();

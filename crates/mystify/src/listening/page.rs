@@ -267,7 +267,7 @@ impl Page {
             if r.clicked() {
                 return Some(p.track());
             }
-            ui.painter().fill(a, 10., Color::white(0.025 + 0.07 * h));
+            ui.painter().fill(a, 10., tone(0.025 + 0.07 * h));
             let w = a.width();
             let x = if w >= 370. { 105. } else { 8. };
             if x > 8. {
@@ -404,7 +404,7 @@ fn calendar(ui: &mut Ui, stats: &Stats, month: &mut Option<i64>, today: i64) -> 
         }
         let value = stats.days.get(&day);
         let shade = value.map_or(0., |&ms| 0.14 + (ms as f32 / peak).sqrt() * 0.45);
-        ui.painter().fill(a, 7., Color::white(0.045).lerp(accent_color(), shade));
+        ui.painter().fill(a, 7., tone(0.045).lerp(accent_color(), shade));
         if day == today {
             ui.painter().stroke(a, 7., 1., accent_color());
         }

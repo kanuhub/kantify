@@ -816,6 +816,11 @@ impl Context {
         }
     }
 
+    /// Releases transient frame buffers when the window is hidden or minimized.
+    pub fn trim_idle(&mut self) {
+        self.paint.trim_idle();
+    }
+
     /// Asks for another frame as soon as possible. Call it every frame while
     /// something animates. An idle window draws nothing.
     pub fn request_repaint(&mut self) {
@@ -1658,6 +1663,10 @@ impl Context {
     /// Returns `true` if the popup `id` is open.
     pub fn popup_open(&self, id: Id) -> bool {
         self.open_popups.get(&id).copied().unwrap_or(false)
+    }
+    /// Returns `true` if any popup is currently open.
+    pub fn any_popup_open(&self) -> bool {
+        self.open_popups.values().any(|&v| v)
     }
     /// Opens or closes the popup `id`.
     pub fn set_popup(&mut self, id: Id, open: bool) {

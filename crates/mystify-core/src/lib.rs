@@ -16,6 +16,7 @@ pub mod local_files;
 pub mod login;
 pub mod lyrics;
 pub mod mix;
+pub mod tags;
 pub mod pathfinder;
 pub mod playplay;
 pub mod podcast;

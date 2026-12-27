@@ -807,6 +807,7 @@ pub struct Renderer {
     atlas: wgpu::Texture,
     atlas_size: u32,
     sprites: wgpu::Texture,
+    sprites_size: u32,
     atlas_layout: wgpu::BindGroupLayout,
     atlas_group: wgpu::BindGroup,
     images: HashMap<u32, (wgpu::Texture, wgpu::BindGroup)>,
@@ -1094,7 +1095,8 @@ impl Renderer {
             })
         };
         let atlas = tex2d("glyphs", ATLAS_SIZE, wgpu::TextureFormat::R8Unorm);
-        let sprites = tex2d("sprites", SPRITE_ATLAS_SIZE, wgpu::TextureFormat::Rgba8Unorm);
+        // Allocate the color emoji atlas lazily when the first color sprite is uploaded.
+        let sprites = tex2d("sprites", 1, wgpu::TextureFormat::Rgba8Unorm);
         let atlas_group = Self::atlas_group(&device, &atlas_layout, &atlas, &sprites);
 
         let shape_group = Self::group4(&device, &shape_layout, &globals, &masks, &sampler, &[&shapes]);
@@ -1148,6 +1150,7 @@ impl Renderer {
             atlas,
             atlas_size: ATLAS_SIZE,
             sprites,
+            sprites_size: 1,
             atlas_layout,
             atlas_group,
             images: HashMap::new(),
@@ -1221,8 +1224,7 @@ impl Renderer {
 
     pub(crate) fn upload_image(&mut self, u: crate::context::ImageUpload) {
         let Some((stream, data)) = u.data else {
-            let id = self.add_image(u.w, u.h, &u.rgba);
-            debug_assert_eq!(id, u.id);
+            self.add_image_with_id(u.id, u.w, u.h, &u.rgba);
             return;
         };
         let (w,h) = (u.w,u.h);
@@ -1260,6 +1262,12 @@ impl Renderer {
 
     /// Upload an RGBA8 image (not premultiplied).
     pub fn add_image(&mut self, w: u32, h: u32, rgba: &[u8]) -> ImageId {
+        let id = ImageId(self.next_image);
+        self.add_image_with_id(id, w, h, rgba);
+        id
+    }
+
+    pub(crate) fn add_image_with_id(&mut self, id: ImageId, w: u32, h: u32, rgba: &[u8]) {
         assert_eq!(rgba.len(), (w * h * 4) as usize, "image data does not match its size");
         let levels = 32 - w.max(h).max(1).leading_zeros();
         let t = self.device.create_texture(&wgpu::TextureDescriptor {
@@ -1290,16 +1298,36 @@ impl Renderer {
                 resource: wgpu::BindingResource::TextureView(&t.create_view(&Default::default())),
             }],
         });
-        let id = self.next_image;
-        self.next_image += 1;
-        self.images.insert(id, (t, group));
-        ImageId(id)
+        self.next_image = self.next_image.max(id.0 + 1);
+        self.images.insert(id.0, (t, group));
     }
 
     pub fn remove_image(&mut self, id: ImageId) {
         if id.0 != 0 {
             self.images.remove(&id.0);
         }
+    }
+
+    /// Drops full-window render targets and polls the device so freed GPU memory
+    /// is reclaimed while the window is minimized or hidden to the tray.
+    pub(crate) fn release_idle(&mut self) {
+        self.targets = None;
+        self.spare_since = None;
+        self.damage.valid = false;
+        self.damage.w = 0;
+        self.damage.h = 0;
+        self.damage.tiles.clear();
+        self.damage.tiles.shrink_to_fit();
+        self.damage.prev.clear();
+        self.damage.prev.shrink_to_fit();
+        self.damage.masks.clear();
+        self.damage.masks.shrink_to_fit();
+        self.glass_scratch.clear();
+        self.glass_scratch.shrink_to_fit();
+        self.half_shapes.clear();
+        self.half_shapes.shrink_to_fit();
+        self.images.shrink_to_fit();
+        let _ = self.device.poll(wgpu::PollType::Poll);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1336,6 +1364,27 @@ impl Renderer {
             self.grow_atlas(text.atlas_size);
         }
         for u in text.uploads.drain(..) {
+            if u.color && self.sprites_size != SPRITE_ATLAS_SIZE {
+                self.sprites = self.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("sprites"),
+                    size: wgpu::Extent3d {
+                        width: SPRITE_ATLAS_SIZE,
+                        height: SPRITE_ATLAS_SIZE,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING
+                        | wgpu::TextureUsages::COPY_DST
+                        | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                });
+                self.sprites_size = SPRITE_ATLAS_SIZE;
+                self.atlas_group =
+                    Self::atlas_group(&self.device, &self.atlas_layout, &self.atlas, &self.sprites);
+            }
             let (t, bpp) = if u.color { (&self.sprites, 4) } else { (&self.atlas, 1) };
             let mut data = u.data;
             if u.color {

@@ -202,7 +202,7 @@ impl Desk {
             let (r, h) = hit(ui, ("queue-tab", i), a, label);
             let on = ui.ctx.animate_bool(r.id.with("on"), self.v.queue_tab == i as u8, Tuning::SNAP).clamp(0., 1.);
             text(ui, a.expand2(vec2(1., 0.)).translate(vec2(1., 0.)), label, SMALL, Weight::Bold, muted_color().lerp(text_color(), h.max(on)));
-            ui.painter().fill(rect(x, head.top() + 43., w, 1.8), 0.9, SPOTIFY_GREEN.fade(on));
+            ui.painter().fill(rect(x, head.top() + 43., w, 1.8), 0.9, accent_color().fade(on));
             if r.clicked() && self.v.queue_tab != i as u8 {
                 self.v.queue_tab = i as u8;
                 self.v.queue_tab_at = ui.ctx.time
@@ -322,7 +322,7 @@ impl Desk {
     }
     /// A played song in the Liquid Glass version, like the ones in its queue.
     fn played_row(&mut self, ui: &mut Ui, b: Rect, i: &RecentItem, h: f32, on: bool) {
-        ui.painter().fill(b, 12., Color::white(0.085 * h));
+        ui.painter().fill(b, 12., tone(0.085 * h));
         self.cover(ui, sub(b, 4., 5., 38., 38.), &i.art, false, Icon::Music);
         let w = b.width() - 62.;
         text(ui, sub(b, 54., 4., w, 22.), item_title(&i.uri, &i.title), 14.5, Weight::Semibold, if on { accent_color() } else { WHITE });
@@ -330,7 +330,7 @@ impl Desk {
     }
     /// Cover, title and artists of a song. The pointer brings its play and menu buttons.
     pub fn side_row(&mut self, ui: &mut Ui, b: Rect, i: &RecentItem, explicit: bool, h: f32, on: bool) {
-        ui.painter().fill(b, 3.6, Color::white(0.1 * h));
+        ui.painter().fill(b, 3.6, tone(0.1 * h));
         let art = Rect::from_center_size(vec2(b.left() + ROW_PAD + COVER * 0.5, b.center().y), Vec2::splat(COVER));
         self.cover(ui, art, &i.art, false, Icon::Music);
         if h > 0.01 {
@@ -488,7 +488,7 @@ impl Desk {
         self.cover(ui, sub(a, 0., 0., w, photo + 8.), &p.art, false, Icon::User);
         ui.clip = clip;
         ui.painter().gradient(sub(a, 0., 0., w, 72.), 7.2, Color::black(0.55), Color::black(0.), vec2(0., 1.));
-        text(ui, sub(a, PAD, 12., w - 2. * PAD, 22.), tr("About the artist"), TEXT, Weight::Bold, WHITE);
+        text(ui, sub(a, PAD, 12., w - 2. * PAD, 22.), tr("About the artist"), TEXT, Weight::Bold, Color::WHITE);
         if hit(ui, "about", pic, tr("About the artist")).0.clicked() {
             self.open_artist_modal(&p.uri, ui.ctx.time)
         }

@@ -239,7 +239,7 @@ async fn the_internet_needs_permission() {
     let Call::Fetch(request) = b.next() else { panic!() };
     let meta = Meta::parse("a.js", "");
     all.runs.push(Run {
-        id: 7, file: "a.js".into(), name: meta.name, code: "".into(), network: false, library: false, playlists: false, handle: Some(b.handle), error: None, buttons: vec![], keys: vec![], menu_items: 0,
+        id: 7, file: "a.js".into(), name: meta.name, code: "".into(), theme: false, network: false, library: false, playlists: false, handle: Some(b.handle), error: None, buttons: vec![], keys: vec![], menu_items: 0,
         settings: vec![], colors: Default::default(), fetching: Default::default(), said: None,
     });
     all.fetch(7, request);
@@ -549,4 +549,63 @@ console.log("hi");
         assert!(!m.examples.is_empty(), "{file} should have @example");
         assert!(!m.tags.is_empty(), "{file} should have @category");
     }
+}
+
+fn theme_script(id: &str) -> Bench {
+    let script = crate::themes::files::Library::default().find(id).unwrap().script.clone().unwrap();
+    start(&script)
+}
+/// The colors a script sets next.
+fn painted(b: &Bench) -> css::CustomTheme {
+    loop {
+        match b.next() {
+            Call::Theme { colors: Some(colors) } => return css::from_vars([&colors].into_iter()),
+            Call::Error { message } => panic!("{message}"),
+            call => assert!(only_looks(&call), "{call:?}"),
+        }
+    }
+}
+#[test]
+fn the_scripts_of_themes_change_the_look() {
+    let b = theme_script("gallery:dynamic");
+    let dark = painted(&b);
+    assert!(dark.bg_top.unwrap().luma() < 0.1 && dark.parts.get(css::Part::Backdrop) == 2);
+    b.handle.send(&json!({ "type": "settings_change", "id": "light", "value": true }));
+    let light = painted(&b);
+    assert!(light.bg_top.unwrap().luma() > 0.9 && light.text.unwrap().luma() < 0.1);
+    assert!(light.accent.unwrap().luma() < dark.accent.unwrap().luma(), "both can be read");
+    let b = theme_script("gallery:chameleon");
+    let red = painted(&b);
+    b.handle.send(&json!({ "type": "state", "state": state(&Track { color: Some(0x205080), ..a_song("blue", false) }, true, 0) }));
+    let blue = painted(&b);
+    let warm = |c: Option<Color>| c.unwrap().r > c.unwrap().b;
+    assert!(warm(red.panel) && !warm(blue.panel) && !warm(blue.accent));
+    let b = theme_script("gallery:daylight");
+    let now = painted(&b);
+    b.handle.send(&json!({ "type": "settings_change", "id": "time", "value": "night" }));
+    let night = painted(&b);
+    assert_eq!((now.bg_top.is_some(), night.bg_top), (true, Some(Color::hex(0x070b1f))));
+    let b = theme_script("gallery:spectrum");
+    let start = painted(&b);
+    b.handle.send(&json!({ "type": "state", "state": state(&a_song("one", false), false, 100_000) }));
+    assert_ne!(painted(&b).accent, start.accent);
+}
+#[test]
+fn a_script_can_measure_colors() {
+    let b = start("const { theme } = Mystify; alert([theme.mix('#000000', '#ffffff', 0.5), theme.shade('#804040', 0.75), theme.hsl(-120, 1, 0.5), theme.contrast('#000000', '#ffffff').toFixed(1)].join())");
+    assert_eq!(b.said(), "#808080,#d5aaaa,#0000ff,21.0");
+    let b = start("const { theme } = Mystify; alert(['#102030', '#808080', '#f0f0f0'].every((on) => ['#401020', '#ffee00', '#808080'].every((c) => theme.contrast(theme.readable(c, on), on) >= 4.5)))");
+    assert_eq!(b.said(), "true");
+}
+#[test]
+fn a_theme_cannot_control_the_app() {
+    for call in [Call::Next, Call::Heart { on: Some(true) }, Call::PlayUri { id: 1, uri: String::new() }, Call::Copy { text: String::new() }, Call::Open { uri: String::new() }] {
+        assert!(!only_looks(&call), "{call:?}");
+    }
+    let mut all = Extensions::default();
+    let theme = |id: &str| crate::themes::files::Library::default().find(id).cloned();
+    all.set_theme(theme("gallery:dynamic").as_ref());
+    assert_eq!(all.theme.as_ref().map(|f| f.file.as_str()), Some("theme-gallery-dynamic"));
+    all.set_theme(theme("gallery:terminal").as_ref());
+    assert!(all.theme.is_none(), "this one has no script");
 }
