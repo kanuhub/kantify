@@ -1,0 +1,29 @@
+# Compila Mystify para Windows en cada cambio de la rama main.
+name: Compilar
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compilar-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Compilar
+        run: cargo build --locked --release -p mystify
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mystify-windows
+          path: target/release/Mystify.exe
+          if-no-files-found: error
