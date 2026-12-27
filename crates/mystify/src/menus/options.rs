@@ -529,11 +529,7 @@ impl Desk {
                     Do::CoverReset(u.clone()),
                 ));
             }
-            if self
-                .download
-                .as_ref()
-                .is_some_and(|d| canonical_uri(&d.uri) == canonical_uri(&u))
-            {
+            if self.is_downloading(&u) {
                 list.push(Entry::new(
                     Icon::Close,
                     tr("Cancel download"),

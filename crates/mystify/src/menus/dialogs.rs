@@ -73,7 +73,7 @@ pub(super) fn sign_out_dialog(
                     Color::hex(0xcc1d3d).lerp(Color::hex(0xe82948), hover),
                     vec2(0.12, 1.),
                 );
-                p.stroke(body, Corner::Capsule, 1., Color::white(0.22));
+                p.stroke(body, Corner::Capsule, 1., tone(0.22));
             }
             center(ui, body, tr("Sign out"), 17., Weight::Bold, Color::WHITE);
             if dismiss || cancelled {
@@ -183,7 +183,7 @@ impl Desk {
         if let Some(p) = *progress {
             let p = p.clamp(0., 1.);
             let bar = rect(a.left(), top + 4., a.width(), 8.);
-            ui.painter().fill(bar, Corner::Capsule, Color::white(0.10));
+            ui.painter().fill(bar, Corner::Capsule, tone(0.10));
             if p > 0.001 {
                 ui.painter().fill(rect(bar.left(), bar.top(), (bar.width() * p).max(8.), bar.height()), Corner::Capsule, accent_color());
             }

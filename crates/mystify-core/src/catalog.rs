@@ -21,7 +21,7 @@ pub struct ImageSet {
 
 impl ImageSet {
     /// Picks the smallest source that is at least `target` wide, otherwise the largest.
-    pub fn pick(&self, target: u32) -> Option<String> {
+    pub fn pick_ref(&self, target: u32) -> Option<&str> {
         if self.sources.is_empty() {
             return None;
         }
@@ -33,7 +33,12 @@ impl ImageSet {
             }
         }
         best.or_else(|| self.sources.iter().max_by_key(|s| w(s)))
-            .map(|s| s.url.clone())
+            .map(|s| s.url.as_str())
+    }
+
+    /// Picks the smallest source that is at least `target` wide, otherwise the largest.
+    pub fn pick(&self, target: u32) -> Option<String> {
+        self.pick_ref(target).map(str::to_owned)
     }
 
     /// The largest file Spotify has of this picture, which responses do not list. Only for
@@ -2376,34 +2381,34 @@ pub async fn load_artist_first_year(
 }
 
 async fn fetch_tracks_concurrent(api: &ApiClient, uris: &[String]) -> Vec<Track> {
-    let mut tracks: Vec<Option<Track>> = Vec::with_capacity(uris.len());
-    for chunk in uris.chunks(12) {
-        let mut handles = Vec::new();
-        for (i, u) in chunk.iter().enumerate() {
-            let api2 = api.clone();
-            let uri2 = u.clone();
-            handles.push(tokio::spawn(async move {
-                let pf = Pathfinder::new(api2);
-                let res = match pf.get_track(&uri2).await {
-                    Ok(v) => {
-                        let t = v.pointer("/data/trackUnion").unwrap_or(&v);
-                        Some(parse_track(t, &uri2))
-                    }
-                    Err(_) => None,
-                };
-                (i, res)
-            }));
-        }
-        let mut chunk_out: Vec<Option<Option<Track>>> = vec![None; chunk.len()];
-        for h in handles {
-            if let Ok((i, res)) = h.await {
-                if i < chunk_out.len() {
-                    chunk_out[i] = Some(res);
+    if uris.is_empty() {
+        return Vec::new();
+    }
+    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(24));
+    let mut set = tokio::task::JoinSet::new();
+    for (i, u) in uris.iter().enumerate() {
+        let sem = sem.clone();
+        let api2 = api.clone();
+        let uri2 = u.clone();
+        set.spawn(async move {
+            let _permit = sem.acquire_owned().await.ok()?;
+            let pf = Pathfinder::new(api2);
+            let res = match pf.get_track(&uri2).await {
+                Ok(v) => {
+                    let t = v.pointer("/data/trackUnion").unwrap_or(&v);
+                    Some(parse_track(t, &uri2))
                 }
+                Err(_) => None,
+            };
+            Some((i, res))
+        });
+    }
+    let mut tracks: Vec<Option<Track>> = vec![None; uris.len()];
+    while let Some(res) = set.join_next().await {
+        if let Ok(Some((i, track))) = res {
+            if i < tracks.len() {
+                tracks[i] = track;
             }
-        }
-        for out in chunk_out {
-            tracks.push(out.flatten());
         }
     }
     tracks

@@ -364,6 +364,14 @@ pub struct LyricsPanel {
     pub can_load:bool,
     pub page:Option<Arc<Page>>,
     pub scale:f32,
+    /// How much earlier the lines come, in milliseconds.
+    pub offset:i64,
+}
+impl LyricsPanel{
+    /// The line that is sung at `ms`.
+    fn line(&self,l:&lyrics::Lyrics,ms:u64)->Option<usize>{
+        crate::playback::active_line(l,ms.saturating_add_signed(self.offset))
+    }
 }
 
 /// One bounded sidecar worker at a time. Immediately clear displayed lyrics
@@ -424,7 +432,7 @@ impl MiniLyricsCache{
         }
         if self.worker.is_some(){ctx.request_repaint_after(Duration::from_millis(80));}
         LyricsPanel{open:true,local:true,loading:self.requested&&self.path.is_some()&&!self.ready,
-            can_load:self.path.is_some()&&(!self.requested||self.ready&&self.page.is_none()),page:self.page.clone(),scale:0.}
+            can_load:self.path.is_some()&&(!self.requested||self.ready&&self.page.is_none()),page:self.page.clone(),offset:0,scale:0.}
     }
 }
 type ArtPixels = (u32, u32, Vec<u8>);
@@ -590,7 +598,8 @@ fn mini_lyrics_panel(ui:&mut Ui,a:Rect,snapshot:&Snapshot)->bool{
             false
         });
     };
-    let active=crate::playback::active_line(l,snapshot.position_ms);
+    let active=snapshot.lyrics.line(l,snapshot.position_ms);
+    let now_ms=snapshot.position_ms.saturating_add_signed(snapshot.lyrics.offset);
     let synced=l.sync_type!="UNSYNCED";
     let lines=&l.lines[..l.lines.len().min(2048)];
     let page_id=Arc::as_ptr(page.unwrap()) as usize;
@@ -618,7 +627,7 @@ fn mini_lyrics_panel(ui:&mut Ui,a:Rect,snapshot:&Snapshot)->bool{
             for (i,line) in lines.iter().enumerate(){
                 let r=row(ui,heights[i]);
                 if !ui.clip.intersects(&r){continue;}
-                let on=synced&&active==Some(i);
+                let on=synced&&sung::is_line_active(l,i,active,now_ms);
                 let words=if line.words.trim().is_empty(){"· · ·"}else{line.words.as_str()};
                 let color=if !synced||on{WHITE}else{MUTED.fade(0.66)};
                 let layout=ui.layout_text(words,&style);
@@ -854,6 +863,7 @@ impl Desk {
                     }
                 }else{self.v.mini_lyrics.clear();LyricsPanel{open:true,..Default::default()}};
                 panel.scale=scale;
+                panel.offset=song.as_ref().map_or(0,|t|self.extra.effective_lyric_offset(&t.uri));
                 panel
             };
         let snap=Snapshot {
@@ -1210,6 +1220,8 @@ mod tests {
         assert_eq!(timed.sync_type,"LINE_SYNCED");
         assert_eq!(timed.lines.iter().map(|l|l.start_ms).collect::<Vec<_>>(),vec![1000,3500,10000]);
         assert_eq!(crate::playback::active_line(&timed,4000),Some(1));
+        let line=|offset|LyricsPanel{offset,..Default::default()}.line(&timed,3400);
+        assert_eq!((line(0),line(200),line(-3000)),(Some(0),Some(1),None),"timing moves the lines here as well");
         let plain=lyrics::parse_lrc(false,b"Synthetic line A\nSynthetic line B").unwrap();
         assert_eq!(plain.sync_type,"UNSYNCED");
         assert!(crate::playback::active_line(&plain,5000).is_none());

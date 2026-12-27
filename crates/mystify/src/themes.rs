@@ -4,7 +4,8 @@ use super::*;
 use css::{Base, CustomTheme};
 
 mod editor;
-mod files;
+pub mod files;
+mod gallery;
 pub use files::{folder, is_own, Library, PICTURE};
 
 pub const FONT: &str = "Spotify Mix UI";
@@ -143,65 +144,81 @@ impl Palette {
 
 const GAP: f32 = 8.;
 const NAME: f32 = 32.;
-fn grid(w: f32) -> (usize, f32, f32) {
-    let card = (w - GAP * 4.) / 5.;
-    (5, card, (card - 16.) * 0.52 + 8. + NAME)
-}
+/// Cards with only colors, and those of whole themes, that stand in a row.
+const COLORS_IN_ROW: usize = 5;
+const THEMES_IN_ROW: usize = 4;
 
-/// How many themes are shown. Those of the listener always are.
-fn shown(own: usize, expanded: bool) -> usize {
-    if expanded { own + PRESETS.len() + 1 } else { (own + 1).next_multiple_of(5) }
+/// Width and height of a card.
+fn card_size(w: f32, columns: usize) -> (f32, f32) {
+    let card = (w - GAP * (columns - 1) as f32) / columns as f32;
+    (card, (card - 16.) * 0.52 + 8. + NAME)
 }
-fn cards_height(w: f32, own: usize, expanded: bool) -> f32 {
-    let (columns, _, h) = grid(w);
-    let rows = shown(own, expanded).div_ceil(columns);
-    rows as f32 * (h + GAP) - GAP
+struct Card<'a> {
+    id: &'a str,
+    name: &'a str,
+    colors: CustomTheme,
+    /// The version of the interface it is shown in.
+    skin: Skin,
 }
 /// A window in the colors of a theme.
-fn preview(ui: &mut Ui, a: Rect, theme: &CustomTheme) {
+fn preview(ui: &mut Ui, a: Rect, theme: &CustomTheme, skin: Skin) {
     let k = a.width() / 100.;
     let at = |x: f32, y: f32, w: f32, h: f32| sub(a, x * k, y * k, w * k, h * k);
     let or = |c: Option<Color>, d: u32| c.unwrap_or(Color::hex(d));
-    let glass = !css::spotify();
+    let glass = skin == Skin::Glass;
+    // The corners and gaps of the theme, where it has any.
+    let corner = |r: Option<f32>, most: f32, usual: f32| r.map_or(usual, |r| r / most * usual * 2.);
+    let (round, soft) = (corner(theme.panel_radius, 26., 4.), corner(theme.cover_radius, 16., 3.));
+    let inset = corner(theme.gap, 24., 4.).clamp(1.5, 6.);
+    let button = theme.button_radius.map_or(Corner::Capsule, |r| if r > 14. { Corner::Capsule } else { (r * 0.2).into() });
     let (panel, raised) = if glass { (Color::white(0.12), Color::white(0.24)) } else { (or(theme.panel, 0x121212), or(theme.raised, 0x2a2a2a)) };
     let (accent, title) = (or(theme.accent, if glass { ACCENT.to_hex() } else { 0x1ed760 }), theme.text.unwrap_or(Color::WHITE));
     let line = theme.muted.unwrap_or(MUTED).fade(0.6);
     let mut p = ui.painter();
     let (top, bottom) = if glass { (or(theme.bg_top, 0x4b3d80), or(theme.bg_bottom, 0x15142b)) } else { (or(theme.bg_top, 0), or(theme.bg_bottom, 0)) };
     p.gradient(a, 7., top, bottom, vec2(0.25, 1.));
-    p.fill(at(4., 4., 24., 44.), 4., panel);
-    p.fill(at(32., 4., 64., 32.), 4., panel);
+    let page = 28. + inset;
+    for b in [at(inset, inset, 28. - inset, 52. - inset * 2.), at(page, inset, 100. - inset - page, 36. - inset)] {
+        p.fill(b, round, panel);
+        if let Some(line) = theme.panel_border.filter(|_| !glass) {
+            p.stroke(b, round, 1., line);
+        }
+    }
     for n in 0..4 {
-        p.fill(at(8., 8. + n as f32 * 9.6, 6., 6.), 2., raised);
+        p.fill(at(8., 8. + n as f32 * 9.6, 6., 6.), soft * 0.6, raised);
         p.fill(at(17., 10.2 + n as f32 * 9.6, 8., 1.8), 1., line);
     }
-    p.gradient(at(36., 8., 15., 15.), 3., accent, accent.lerp(bottom, 0.55), vec2(0.6, 1.));
+    p.gradient(at(36., 8., 15., 15.), soft, accent, accent.lerp(bottom, 0.55), vec2(0.6, 1.));
     p.fill(at(55., 11., 28., 4.), 2., title);
     p.fill(at(55., 18., 18., 2.), 1., line);
     p.fill(at(36., 28., 40., 1.8), 1., line);
     p.fill(at(36., 32., 32., 1.8), 1., line);
-    p.fill(at(32., 40., 64., 8.), 4., panel);
+    p.fill(at(page, 40., 100. - inset - page, 8.), round, panel);
     p.fill(at(47., 43.4, 40., 1.4), 1., raised);
     p.fill(at(47., 43.4, 18., 1.4), 1., accent);
-    p.fill(at(37., 41.8, 4.6, 4.6), Corner::Capsule, accent);
+    p.fill(at(37., 41.8, 4.6, 4.6), button, theme.play_bg.unwrap_or(accent));
 }
-/// Every theme. Returns the id of the one that was pressed.
-fn cards(ui: &mut Ui, a: Rect, on: &str, own: &Library, expanded: bool) -> Option<String> {
-    let (columns, w, h) = grid(a.width());
-    let on = if on == "custom" || own.find(on).is_some() { on } else { find(on).map_or("", |p| p.id) };
+/// Those that come with the app.
+pub fn shipped() -> &'static [files::Theme] {
+    gallery::all()
+}
+pub fn preview_file(ui: &mut Ui, a: Rect, theme: &files::Theme) {
+    let skin = theme.layout.unwrap_or_default();
+    preview(ui, a, &Base::File(theme.colors).colors(skin), skin)
+}
+/// Themes to choose from. Returns the id of the one that was pressed.
+fn cards(ui: &mut Ui, on: &str, columns: usize, all: &[Card]) -> Option<String> {
+    let (w, h) = card_size(ui.available_width(), columns);
+    let a = row(ui, all.len().div_ceil(columns) as f32 * (h + GAP) - GAP);
     let mut picked = None;
-    let skin = if css::spotify() { Skin::Spotify } else { Skin::Glass };
-    let all = std::iter::once(("", tr("Default"), CustomTheme::default()))
-        .chain(own.list.iter().map(|t| (t.id.as_str(), t.name.as_str(), Base::File(t.colors).colors(skin))))
-        .chain(PRESETS.iter().map(|p| (p.id, p.name, p.colors(skin))));
-    for (n, (id, name, theme)) in all.take(shown(own.list.len(), expanded)).enumerate() {
+    for (n, &Card { id, name, ref colors, skin }) in all.iter().enumerate() {
         let b = sub(a, (n % columns) as f32 * (w + GAP), (n / columns) as f32 * (h + GAP), w, h);
         let (r, hover) = hit(ui, ("theme", id), b, name);
         let t = ui.ctx.animate_bool(r.id.with("on"), on == id, Tuning::SNAP);
-        ui.painter().fill(b, 12., Color::white(0.05 + 0.05 * hover));
+        ui.painter().fill(b, 12., tone(0.05 + 0.05 * hover));
         ui.painter().stroke(b, 12., 2., accent_color().fade(t.max(hover * 0.5)));
         let pic = sub(b, 8., 8., w - 16., (w - 16.) * 0.52);
-        preview(ui, pic, &theme);
+        preview(ui, pic, colors, skin);
         let short = if w < 154. && id == "catppuccin" { "Mocha" } else { name };
         let label = rect(b.left() + 4., pic.bottom(), w - 8., NAME);
         center(ui, label, short, if w < 92. { 11. } else { 13. }, Weight::Semibold, WHITE);
@@ -223,8 +240,16 @@ fn cards(ui: &mut Ui, a: Rect, on: &str, own: &Library, expanded: bool) -> Optio
 impl Desk {
     pub fn theme_settings(&mut self, ui: &mut Ui) {
         let expanded = self.v.all_themes;
-        let a = row(ui, cards_height(ui.available_width(), self.themes.list.len(), expanded));
-        if let Some(id) = cards(ui, a, self.effective_theme(), &self.themes, expanded) {
+        let skin = self.extra.skin.unwrap_or_default();
+        let all: Vec<_> = std::iter::once(Card { id: "", name: tr("Default"), colors: CustomTheme::default(), skin })
+            .chain(PRESETS.iter().map(|p| Card { id: p.id, name: p.name, colors: p.colors(skin), skin }))
+            .take(if expanded { PRESETS.len() + 1 } else { COLORS_IN_ROW })
+            .collect();
+        let on = match self.effective_theme() {
+            "custom" => "custom",
+            id => find(id).map_or("", |p| p.id),
+        };
+        if let Some(id) = cards(ui, on, COLORS_IN_ROW, &all) {
             self.set_theme(ui.ctx, &id);
         }
         let custom = self.extra.theme == "custom";
@@ -236,16 +261,18 @@ impl Desk {
             self.v.all_themes = !expanded;
             ui.ctx.request_repaint();
         }
-        let edit = sub(a, w + 8., 0., w, 38.);
-        self.v.settings_find.mark(ui, edit, tr("Custom theme"));
-        if pill(ui, "custom-theme", edit, tr("Custom theme"), Some(Icon::Pencil), custom) && !custom {
-            self.set_theme(ui.ctx, "custom");
+        if css::spotify() || custom {
+            let edit = sub(a, w + 8., 0., w, 38.);
+            self.v.settings_find.mark(ui, edit, tr("Custom theme"));
+            if pill(ui, "custom-theme", edit, tr("Custom theme"), Some(Icon::Pencil), custom) && !custom {
+                self.set_theme(ui.ctx, "custom");
+            }
         }
         if custom {
             let a = row(ui, 56.);
             let theme = self.extra.custom_colors.theme(self.extra.skin.unwrap_or_default());
             ui.painter().gradient(a, 12., theme.bg_top.unwrap(), theme.bg_bottom.unwrap(), vec2(1., 0.));
-            ui.painter().stroke(a, 12., 1., Color::white(0.16));
+            ui.painter().stroke(a, 12., 1., tone(0.16));
             text(ui, a.shrink2(vec2(16., 0.)), tr("Gradient"), 15., Weight::Semibold, WHITE);
             let mut palette = self.extra.custom_colors;
             for (label, rgb) in [
@@ -270,9 +297,48 @@ impl Desk {
                 ui.ctx.request_repaint();
             }
         }
-        self.own_themes(ui);
+    }
 
+    /// Whole themes: those that come with the app, and those of the listener.
+    pub fn theme_gallery(&mut self, ui: &mut Ui) {
+        let now = self.extra.skin.unwrap_or_default();
+        let on = self.effective_theme();
+        // Liquid Glass has the themes of the app. One that somebody made for it before stays while it is chosen.
+        let own = self.themes.list.iter().filter(|t| css::spotify() || t.id == on);
+        let all: Vec<_> = own
+            .chain(gallery::all())
+            .map(|t| {
+                let skin = self.themes.layout(&t.id).unwrap_or(now);
+                Card { id: &t.id, name: &t.name, colors: Base::File(t.colors).colors(skin), skin }
+            })
+            .collect();
+        if let Some(id) = cards(ui, on, THEMES_IN_ROW, &all) {
+            self.set_theme(ui.ctx, &id);
+        }
+        self.own_themes(ui);
+    }
+    /// Whether the chosen theme is one of the gallery, and not only colors.
+    pub fn whole_theme(&self) -> bool {
+        self.themes.find(self.effective_theme()).is_some()
+    }
+    /// Goes back to one of the two versions of the interface itself.
+    pub fn leave_gallery(&mut self, ctx: &mut Context, skin: Skin) {
+        self.v.gallery = false;
+        if self.whole_theme() {
+            self.set_theme(ctx, "");
+        }
+        self.set_skin(ctx, skin)
+    }
+
+    pub fn background_settings(&mut self, ui: &mut Ui) {
         ui.space(6.);
+        if !css::spotify() && self.extra.graphics != Graphics::Off && !self.has_background() {
+            if self.setting_switch(ui, tr("Moving background"), self.extra.moving_background) {
+                self.extra.moving_background ^= true;
+                self.save()
+            }
+            settings::setting_hint(ui, tr("The colors of the playing song drift slowly while the window is in front. Uses more of the GPU."));
+        }
         self.desktop_settings(ui);
 
         // Custom background image (works in both Liquid Glass and Spotify themes).
@@ -293,8 +359,8 @@ impl Desk {
             let preview_row = row(ui, 68.);
             {
                 let mut p = ui.painter();
-                p.fill(preview_row, 12., Color::white(0.04));
-                p.stroke(preview_row, 12., 1., Color::white(0.09));
+                p.fill(preview_row, 12., tone(0.04));
+                p.stroke(preview_row, 12., 1., tone(0.09));
             }
             let thumb = sub(preview_row, 8., 8., 96., 52.);
             let art = custom_background_art(&path);
@@ -350,7 +416,7 @@ impl Desk {
     pub fn set_theme(&mut self, ctx: &mut Context, id: &str) {
         self.manual_theme();
         self.extra.theme = id.to_owned();
-        if let Some(skin) = self.themes.find(id).and_then(|t| t.layout).filter(|s| *s != self.extra.skin.unwrap_or_default()) {
+        if let Some(skin) = self.themes.layout(id).filter(|s| *s != self.extra.skin.unwrap_or_default()) {
             self.set_skin(ctx, skin);
         }
         css::set_base(self.theme_base());
@@ -363,7 +429,7 @@ impl Desk {
 mod tests {
     use super::*;
 
-    fn contrast(a: u32, b: u32) -> f32 {
+    pub fn contrast(a: u32, b: u32) -> f32 {
         let light = |hex: u32| {
             let part = |shift: u32| {
                 let v = (hex >> shift & 255) as f32 / 255.;

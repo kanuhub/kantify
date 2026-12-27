@@ -106,6 +106,8 @@ pub trait App {
     /// while it moves. During a drag Windows runs a loop of its own that leaves no room for
     /// scheduled frames; then a [`Waker`] draws at once.
     fn follows_window(&self) -> bool { false }
+    /// Called once when the window stays minimized or is hidden so the app can release transient caches.
+    fn entered_idle(&mut self, _ctx: &mut Context) {}
     /// Service non-visual work at the interval requested above.
     fn minimized_update(&mut self) {}
     /// Retain the host window when native integration needs a live window handle.
@@ -279,6 +281,8 @@ struct Live {
     settled_size: PhysicalSize<u32>,
     /// Destination monitor detected while a drag is still in progress.
     pending_monitor: Option<(PhysicalPosition<i32>, PhysicalSize<u32>)>,
+    /// True after a cross-monitor DPI change while dragging; clamps once the drag finishes.
+    needs_clamp: bool,
 }
 
 /// What outlives a destroyed window, so that images and glyphs are still there in the next one.
@@ -496,6 +500,10 @@ struct Host<A: App> {
     /// The last frame reached the GPU surface, whose present mode paces the next.
     paced: bool,
     error: Option<String>,
+    /// True once idle caches have been released while hidden or minimized.
+    was_idle: bool,
+    /// When the window first became minimized (debounces brief minimize/restore cycles).
+    idle_since: Option<Instant>,
     /// Digits typed while holding Alt on Windows (e.g. Alt+164 -> `ñ`).
     alt_code: String,
     /// When the app asked for a frame with `request_repaint_after`.
@@ -538,6 +546,8 @@ pub fn run(options: Options, app: impl App + 'static) -> Result<(), String> {
         was_animating: false,
         paced: false,
         error: None,
+        was_idle: false,
+        idle_since: None,
         alt_code: String::new(),
         wake_at: None,
         peaks: Peaks::default(),
@@ -677,10 +687,37 @@ impl<A: App> Host<A> {
         let settled_monitor = monitor_key(&window);
         let settled_size = window.inner_size();
         let mailbox = caps.present_modes.contains(&wgpu::PresentMode::Mailbox);
-        Ok(Live { window, gpu, surface, config, renderer, raster, corner, mailbox, cursor: Cursor::Default, cursor_hidden: false, access, ime: None, settled_scale, settled_monitor, settled_size, pending_monitor: None })
+        Ok(Live { window, gpu, surface, config, renderer, raster, corner, mailbox, cursor: Cursor::Default, cursor_hidden: false, access, ime: None, settled_scale, settled_monitor, settled_size, pending_monitor: None, needs_clamp: false })
+    }
+
+    fn enter_idle(&mut self) {
+        if self.was_idle {
+            return;
+        }
+        self.was_idle = true;
+        self.present = true;
+        self.last_data = (0, 0);
+        self.app.entered_idle(&mut self.ctx);
+        let renderer = self
+            .live
+            .as_mut()
+            .and_then(|l| l.renderer.as_mut())
+            .or_else(|| self.parked.as_mut().and_then(|p| p.renderer.as_mut()));
+        if let Some(renderer) = renderer {
+            let removed: std::collections::HashSet<crate::paint::ImageId> =
+                self.ctx.removed_images.drain(..).collect();
+            if !removed.is_empty() {
+                self.ctx.uploads.retain(|u| !removed.contains(&u.id));
+                for id in &removed {
+                    renderer.remove_image(*id);
+                }
+            }
+            renderer.release_idle();
+        }
     }
 
     fn hide(&mut self, el: &ActiveEventLoop) {
+        self.enter_idle();
         if !hides_by_closing(el) {
             if let Some(l) = &self.live {
                 l.window.set_visible(false);
@@ -722,7 +759,7 @@ impl<A: App> Host<A> {
                 let settled_monitor = monitor_key(&window);
                 let settled_size = window.inner_size();
                 let mailbox = surface.get_capabilities(&gpu.adapter).present_modes.contains(&wgpu::PresentMode::Mailbox);
-                self.live = Some(Live { window, gpu, surface, config, renderer, raster: None, corner, mailbox, cursor: Cursor::Default, cursor_hidden: false, access, ime: None, settled_scale, settled_monitor, settled_size, pending_monitor: None });
+                self.live = Some(Live { window, gpu, surface, config, renderer, raster: None, corner, mailbox, cursor: Cursor::Default, cursor_hidden: false, access, ime: None, settled_scale, settled_monitor, settled_size, pending_monitor: None, needs_clamp: false });
             }
             Err(e) => {
                 log::error!("the window stays hidden: {e}");
@@ -733,10 +770,16 @@ impl<A: App> Host<A> {
 
     fn frame(&mut self) {
         let Some(live) = &mut self.live else { return };
+        // The first frame is drawn before the window shows, so that it never appears empty.
+        if live.window.is_minimized() == Some(true) || (self.was_idle && live.window.is_visible() == Some(false)) {
+            return;
+        }
         let PhysicalSize { width, height } = live.window.inner_size();
         if width == 0 || height == 0 {
             return;
         }
+        self.was_idle = false;
+        self.idle_since = None;
         // A window that waits for the display with every step of a move lags behind the pointer.
         // A new frame takes the place of the one that waits instead.
         let (mode, queue) = if self.app.follows_window() && live.mailbox {
@@ -975,6 +1018,8 @@ impl<A: App> Host<A> {
                 },
                 HostCommand::Hide => self.hide(el),
                 HostCommand::Show => {
+                    self.was_idle = false;
+                    self.idle_since = None;
                     self.reopen(el);
                     if let Some(l) = &self.live {
                         self.present = true;
@@ -1100,8 +1145,16 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             return;
         }
         match self.create(el) {
-            Ok(l) => {
+            Ok(mut l) => {
                 self.app.host_window(l.window.clone());
+                l.settled_scale = l.window.scale_factor().max(0.25);
+                l.settled_monitor = monitor_key(&l.window);
+                if !l.window.is_maximized() && l.window.fullscreen().is_none() {
+                    let s = l.window.inner_size();
+                    if s.width > 0 && s.height > 0 {
+                        l.settled_size = s;
+                    }
+                }
                 self.live = Some(l);
                 self.app.setup(&mut self.ctx);
                 self.frame();
@@ -1302,10 +1355,10 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
                 if let Some(live) = &mut self.live {
                     let old_scale = live.settled_scale.max(0.25);
                     let new_scale = scale_factor.max(0.25);
-                    let old_mon_size = live.settled_monitor.map(|(_, s)| s);
-                    let mon = monitor_key(&live.window);
+                    let old_mon = live.settled_monitor;
+                    let dest_mon = destination_monitor_key(&live.window, old_mon, new_scale);
+                    let same_mon = dest_mon == old_mon;
                     let min_size = self.options.min_size;
-                    live.window.set_min_inner_size(Some(LogicalSize::new(min_size.0, min_size.1)));
                     if !live.window.is_maximized() && live.window.fullscreen().is_none() {
                         let cur = live.window.inner_size();
                         if cur.width > 0 && cur.height > 0 {
@@ -1313,16 +1366,21 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
                                 cur,
                                 old_scale,
                                 new_scale,
-                                old_mon_size,
-                                mon.map(|(_, s)| s),
+                                if same_mon { None } else { old_mon.map(|(_, s)| s) },
+                                if same_mon { None } else { dest_mon.map(|(_, s)| s) },
                                 min_size,
                             );
                             let _ = inner_size_writer.request_inner_size(target);
                             live.settled_size = target;
                         }
+                        if pointer_drag_active() {
+                            live.needs_clamp = true;
+                        }
                     }
                     live.settled_scale = new_scale;
-                    live.settled_monitor = mon;
+                    if !same_mon {
+                        live.settled_monitor = dest_mon;
+                    }
                     live.pending_monitor = None;
                 }
             }
@@ -1372,6 +1430,14 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             Some(l) => l.window.is_minimized() == Some(true) || l.window.is_visible() == Some(false),
             None => self.parked.is_some(),
         };
+        if hidden {
+            let since = *self.idle_since.get_or_insert(now);
+            if now.duration_since(since) >= Duration::from_secs(2) {
+                self.enter_idle();
+            }
+        } else {
+            self.idle_since = None;
+        }
         if let Some(dt) = self.app.minimized_interval()
             && hidden
         {
@@ -1386,14 +1452,43 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
         }
         let Some(live) = &mut self.live else { return el.set_control_flow(ControlFlow::Wait) };
         let mut monitor_poll = false;
-        if live.pending_monitor.is_some() {
+        if live.pending_monitor.is_some() || live.needs_clamp {
             if pointer_drag_active() {
                 monitor_poll = true;
             } else {
                 let mon = monitor_key(&live.window);
+                let clamp_after_dpi = std::mem::take(&mut live.needs_clamp);
                 live.pending_monitor = None;
                 if mon != live.settled_monitor {
                     apply_monitor_transition(live, mon, self.options.min_size);
+                    self.present = true;
+                    self.redraw = true;
+                } else if clamp_after_dpi
+                    && !live.window.is_maximized()
+                    && live.window.fullscreen().is_none()
+                    && let Some((area_pos, area_size)) = monitor_work_area(&live.window)
+                {
+                    let cur = live.window.inner_size();
+                    let scale = live.window.scale_factor().max(0.25);
+                    let target = fit_size_for_monitor(
+                        cur,
+                        scale,
+                        scale,
+                        None,
+                        Some(area_size),
+                        self.options.min_size,
+                    );
+                    if target != cur && cur.width > 0 && cur.height > 0 {
+                        let _ = live.window.request_inner_size(target);
+                    }
+                    let used = if target != cur && cur.width > 0 && cur.height > 0 { target } else { cur };
+                    if let Ok(pos) = live.window.outer_position() {
+                        let new_pos = position_after_resize(pos, cur, used, area_pos, area_size, scale);
+                        if new_pos != pos {
+                            live.window.set_outer_position(new_pos);
+                        }
+                    }
+                    live.settled_size = used;
                     self.present = true;
                     self.redraw = true;
                 }
@@ -1469,6 +1564,145 @@ fn monitor_key(window: &Window) -> Option<(PhysicalPosition<i32>, PhysicalSize<u
         return None;
     }
     Some((m.position(), m.size()))
+}
+
+#[cfg(windows)]
+fn monitor_work_area(window: &Window) -> Option<(PhysicalPosition<i32>, PhysicalSize<u32>)> {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct MonitorInfo {
+        cb_size: u32,
+        rc_monitor: Rect,
+        rc_work: Rect,
+        dw_flags: u32,
+    }
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn MonitorFromWindow(hwnd: isize, flags: u32) -> isize;
+        fn GetMonitorInfoW(hmon: isize, info: *mut MonitorInfo) -> i32;
+    }
+    const MONITOR_DEFAULTTONEAREST: u32 = 2;
+    let Ok(handle) = window.window_handle() else {
+        return monitor_key(window);
+    };
+    let RawWindowHandle::Win32(raw) = handle.as_raw() else {
+        return monitor_key(window);
+    };
+    unsafe {
+        let hmon = MonitorFromWindow(raw.hwnd.get(), MONITOR_DEFAULTTONEAREST);
+        if hmon == 0 {
+            return monitor_key(window);
+        }
+        let mut info = MonitorInfo {
+            cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(hmon, &mut info) == 0 {
+            return monitor_key(window);
+        }
+        let w = (info.rc_work.right - info.rc_work.left).max(0) as u32;
+        let h = (info.rc_work.bottom - info.rc_work.top).max(0) as u32;
+        if w == 0 || h == 0 {
+            return monitor_key(window);
+        }
+        Some((PhysicalPosition::new(info.rc_work.left, info.rc_work.top), PhysicalSize::new(w, h)))
+    }
+}
+
+#[cfg(not(windows))]
+fn monitor_work_area(window: &Window) -> Option<(PhysicalPosition<i32>, PhysicalSize<u32>)> {
+    monitor_key(window)
+}
+
+#[cfg(windows)]
+fn cursor_monitor_key() -> Option<(PhysicalPosition<i32>, PhysicalSize<u32>)> {
+    #[repr(C)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct MonitorInfo {
+        cb_size: u32,
+        rc_monitor: Rect,
+        rc_work: Rect,
+        dw_flags: u32,
+    }
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetCursorPos(pt: *mut Point) -> i32;
+        fn MonitorFromPoint(pt: Point, flags: u32) -> isize;
+        fn GetMonitorInfoW(hmon: isize, info: *mut MonitorInfo) -> i32;
+    }
+    const MONITOR_DEFAULTTONEAREST: u32 = 2;
+    unsafe {
+        let mut pt = Point { x: 0, y: 0 };
+        if GetCursorPos(&mut pt) == 0 {
+            return None;
+        }
+        let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        if hmon == 0 {
+            return None;
+        }
+        let mut info = MonitorInfo {
+            cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(hmon, &mut info) == 0 {
+            return None;
+        }
+        let w = (info.rc_monitor.right - info.rc_monitor.left).max(0) as u32;
+        let h = (info.rc_monitor.bottom - info.rc_monitor.top).max(0) as u32;
+        if w == 0 || h == 0 {
+            return None;
+        }
+        Some((PhysicalPosition::new(info.rc_monitor.left, info.rc_monitor.top), PhysicalSize::new(w, h)))
+    }
+}
+
+fn destination_monitor_key(
+    window: &Window,
+    old_mon: Option<(PhysicalPosition<i32>, PhysicalSize<u32>)>,
+    new_scale: f64,
+) -> Option<(PhysicalPosition<i32>, PhysicalSize<u32>)> {
+    #[cfg(windows)]
+    if pointer_drag_active()
+        && let Some(cursor_mon) = cursor_monitor_key()
+        && Some(cursor_mon) != old_mon
+    {
+        return Some(cursor_mon);
+    }
+    let cur = monitor_key(window);
+    if cur != old_mon {
+        return cur;
+    }
+    window
+        .available_monitors()
+        .filter(|m| !cfg!(windows) || m.refresh_rate_millihertz().is_some())
+        .find(|m| {
+            Some((m.position(), m.size())) != old_mon
+                && (m.scale_factor() - new_scale).abs() < 0.01
+        })
+        .map(|m| (m.position(), m.size()))
+        .or(cur)
 }
 
 /// Whether a mouse button is currently held down (used to defer cross-monitor resizing until
@@ -1668,6 +1902,48 @@ fn monitor_transition_preserves_screen_proportion_and_clamps_to_destination() {
     );
     assert!(pos.x >= 2560 && pos.x + 1400 <= 2560 + 1920, "{pos:?}");
     assert_eq!(pos.y, 30);
+
+    // Mixed-DPI setup: DISPLAY6 (2960x1848 @ 1.25x, x=-2960) <-> DISPLAY1 (1920x1080 @ 1.00x, x=0).
+    let mon_d6 = PhysicalSize::new(2960, 1848);
+    let d6_to_d1 = fit_size_for_monitor(
+        PhysicalSize::new(2400, 1500),
+        1.25,
+        1.0,
+        Some(mon_d6),
+        Some(mon_1080),
+        min,
+    );
+    assert!(d6_to_d1.width <= 1920 && d6_to_d1.height <= 1080, "{d6_to_d1:?}");
+    let d1_pos = position_after_resize(
+        PhysicalPosition::new(-100, 900),
+        PhysicalSize::new(2400, 1500),
+        d6_to_d1,
+        PhysicalPosition::new(0, 0),
+        mon_1080,
+        1.0,
+    );
+    assert!(d1_pos.x >= 0 && d1_pos.x + d6_to_d1.width as i32 <= 1920, "{d1_pos:?}");
+    assert!(d1_pos.y >= 0 && d1_pos.y + d6_to_d1.height as i32 <= 1080, "{d1_pos:?}");
+
+    let d1_to_d6 = fit_size_for_monitor(
+        d6_to_d1,
+        1.0,
+        1.25,
+        Some(mon_1080),
+        Some(mon_d6),
+        min,
+    );
+    assert!(d1_to_d6.width <= 2960 && d1_to_d6.height <= 1848, "{d1_to_d6:?}");
+    let d6_pos = position_after_resize(
+        PhysicalPosition::new(-2800, 1200),
+        d6_to_d1,
+        d1_to_d6,
+        PhysicalPosition::new(-2960, 0),
+        mon_d6,
+        1.25,
+    );
+    assert!(d6_pos.x >= -2960 && d6_pos.x + d1_to_d6.width as i32 <= 0, "{d6_pos:?}");
+    assert!(d6_pos.y >= 0 && d6_pos.y + d1_to_d6.height as i32 <= 1848, "{d6_pos:?}");
 }
 
 /// Center the window on its monitor, smaller if it would not fit.

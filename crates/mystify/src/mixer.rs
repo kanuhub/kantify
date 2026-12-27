@@ -2,7 +2,7 @@
 //! this computer, by playlist and pair of songs; tempo, key and beats come from Spotify.
 use super::*;
 use mystify_core::mix::{plan, Beatmatch, FxStyle, Grid, LoopStyle, Preset, Song, Tempo, Transition};
-use mystify_player::{Blend, Curve, EqBlend, FilterBlend, VolumeBlend};
+use mystify_player::{Blend, Curve, EqBlend, FilterBlend, VolumeBlend, MIX_PREVIEW_LEAD_MS, MIX_PREVIEW_TAIL_MS};
 
 /// Height a transition takes under its song.
 pub const GAP: f32 = 36.;
@@ -83,6 +83,8 @@ pub(crate) struct Editor {
     pub(crate) redo: Vec<Option<Transition>>,
     pub(crate) custom: Option<Transition>,
     pub(crate) audition: Option<Audition>,
+    /// Keep the Glass waveforms on the cues sent to the player if beat grids arrive mid-preview.
+    preview_blend: Option<Blend>,
     pub(crate) dragging: Option<(usize, Option<Transition>)>,
     pub(crate) curve_drag: Option<CurveDrag>,
     pub(crate) editing_curve: Option<CurveKind>,
@@ -98,7 +100,7 @@ impl Editor {
         Self {
             list, songs, opened: now, closing: None, expanded, saved, draft: saved,
             undo: Vec::new(), redo: Vec::new(), custom: saved.filter(|t| t.preset.is_none()),
-            audition: css::spotify().then_some(Audition::Open), dragging: None,
+            audition: css::spotify().then_some(Audition::Open), preview_blend: None, dragging: None,
             curve_drag: None, editing_curve: None, hover_curve: None, pending: None,
             preset_offset: 0., reveal_preset: true, nudge: None,
         }
@@ -227,6 +229,34 @@ impl Drop for Mixer {
         }
     }
 }
+
+/// The Glass lanes show half an overlap on either side, or enough to fit a short preview.
+/// Times are relative to the start of the overlap, in milliseconds.
+#[derive(Clone, Copy)]
+struct WaveWindow {
+    start: f32,
+    end: f32,
+}
+
+impl WaveWindow {
+    fn new(blend: &Blend) -> Self {
+        let length = blend.length_ms as f32;
+        let lead = blend.leave_ms.min(MIX_PREVIEW_LEAD_MS) as f32;
+        Self {
+            start: -lead.max(length * 0.5),
+            end: length + (MIX_PREVIEW_TAIL_MS as f32).max(length * 0.5),
+        }
+    }
+
+    fn time(self, fraction: f32) -> f32 {
+        self.start + fraction * (self.end - self.start)
+    }
+
+    fn x(self, area: Rect, time: f32) -> f32 {
+        area.left() + ((time - self.start) / (self.end - self.start)).clamp(0., 1.) * area.width()
+    }
+}
+
 /// Loudness of the song that leaves (0) or comes (1) when `u` of the transition is over.
 fn gain(which: usize, volume: VolumeBlend, u: f32) -> f32 {
     let p = u.clamp(0., 1.);
@@ -301,15 +331,15 @@ fn mix_button(ui: &mut Ui, a: Rect, on: bool) -> bool {
     let (r, h) = hit(ui, "mix", a, tr("Mix"));
     let b = a.expand(0.7 * h - 1.7 * press(ui, &r));
     let mut p = ui.painter();
-    p.fill(b, Corner::Capsule, Color::white(0.1 + 0.08 * h));
+    p.fill(b, Corner::Capsule, tone(0.1 + 0.08 * h));
     if on {
-        p.stroke(b.expand(1.), Corner::Capsule, 3., Color::white(0.14));
-        p.stroke(b.shrink(2.), Corner::Capsule, 2., Color::white(0.68));
+        p.stroke(b.expand(1.), Corner::Capsule, 3., tone(0.14));
+        p.stroke(b.shrink(2.), Corner::Capsule, 2., tone(0.68));
     }
     for (dx, dy) in [(16., -2.), (21., 3.), (26., -4.)] {
         let x = b.left() + dx;
-        p.line(vec2(x, b.center().y - 7.), vec2(x, b.center().y + 7.), 1.2, WHITE);
-        p.fill(Rect::from_center_size(vec2(x, b.center().y + dy), vec2(4., 2.)), 0.5, WHITE);
+        p.line(vec2(x, b.center().y - 7.), vec2(x, b.center().y + 7.), 1.2, text_color());
+        p.fill(Rect::from_center_size(vec2(x, b.center().y + dy), vec2(4., 2.)), 0.5, text_color());
     }
     center(ui, sub(b, 23., 0., b.width() - 23., b.height()), tr("Mix"), 14., Weight::Semibold, WHITE);
     r.clicked()
@@ -396,7 +426,7 @@ impl Desk {
         };
         self.planned([a, b], chosen.as_ref())
     }
-    pub(crate) fn send_mix_edit(&mut self, e: &Editor, audition: bool) {
+    pub(crate) fn send_mix_edit(&mut self, e: &Editor, audition: bool) -> Option<Blend> {
         let transition = if audition { e.draft } else { e.saved };
         let blend = self.planned(e.songs.each_ref(), transition.as_ref());
         self.player.send(PlayerCommand::EditMix {
@@ -405,6 +435,7 @@ impl Desk {
             blend,
             audition,
         });
+        blend
     }
     pub(crate) fn planned(&mut self, [a, b]: [&Track; 2], chosen: Option<&Transition>) -> Option<Blend> {
         let grids = [a, b].map(|t| self.grid(&t.uri));
@@ -604,13 +635,19 @@ impl Desk {
         let head = row(ui, 40.);
         text(ui, sub(head, 0., 0., head.width() - 44., 34.), tr("Transition"), 22., Weight::Bold, WHITE);
         let close = icon(ui, "close", sub(head, head.width() - 34., 0., 34., 34.), Icon::Close, tr("Close"), false);
-        let Some(blend) = self.planned([a, b], e.draft.as_ref()).or_else(|| self.planned([a, b], None)) else {
+        let preview = self.local.mix_preview.zip(e.preview_blend);
+        let Some(blend) = preview.map(|(_, blend)| blend)
+            .or_else(|| self.planned([a, b], e.draft.as_ref()))
+            .or_else(|| self.planned([a, b], None)) else {
             state(ui, Icon::Warning, tr("These songs are too short to mix"), tr("They play one after the other"), None);
             return close;
         };
+        let window = WaveWindow::new(&blend);
+        let mut waves = Rect::NOTHING;
         for (n, song) in e.songs.iter().enumerate() {
             let lane = row(ui, 72.);
-            let beats = self.lane(ui, lane, n, song, &blend);
+            let (beats, wave) = self.lane(ui, lane, n, song, &blend, window);
+            waves = waves.union(wave);
             if beats != 0 {
                 let mut moved = e.draft.unwrap_or_else(|| self.automatic(&blend));
                 if let Some(start) = moved.start_ms[n] {
@@ -626,6 +663,13 @@ impl Desk {
                 }
             }
             ui.space(8.)
+        }
+        if let Some((progress, _)) = preview.filter(|_| e.closing.is_none()) {
+            let x = window.x(waves, progress * blend.length_ms as f32);
+            let from = vec2(x, waves.top());
+            let to = vec2(x, waves.bottom());
+            ui.painter().line(from, to, 4., Color::black(0.6));
+            ui.painter().line(from, to, 2., accent_color());
         }
         ui.space(4.);
         let shown = transition_name(e.draft.as_ref());
@@ -674,15 +718,20 @@ impl Desk {
         ui.space(6.);
         let line = row(ui, 36.);
         let w = ui.ctx.measure(tr("Listen"), 14., Weight::Semibold).x + 58.;
-        if pill(ui, "listen", sub(line, 0., 0., w, 36.), tr("Listen"), Some(Icon::Play), true) {
-            if let Some(b) = self.planned([a, b], e.draft.as_ref()) {
-                self.listen_pair(&e.songs, b)
+        let listen = pill(ui, "listen", sub(line, 0., 0., w, 36.), tr("Listen"), Some(Icon::Play), true);
+        if listen {
+            e.preview_blend = self.planned([a, b], e.draft.as_ref());
+            if let Some(b) = e.preview_blend {
+                self.listen_pair(&e.songs, b);
             }
         }
         text(ui, sub(line, w + 16., 0., line.width() - w - 16., 36.), tr("Drag the waves to choose where the songs meet."), 13., Weight::Regular, MUTED);
+        if listen || preview.is_some() || e.draft != e.saved {
+            ui.ctx.request_repaint_after(Duration::from_millis(25));
+        }
         if e.draft != e.saved {
             if self.remote_target().is_none() {
-                self.send_mix_edit(e, true);
+                e.preview_blend = self.send_mix_edit(e, true);
             }
             self.commit_mix_draft(e);
         }
@@ -718,19 +767,26 @@ impl Desk {
         let songs = songs.each_ref().map(|song| (song.uri.clone(), song.duration_ms));
         self.player.send(PlayerCommand::PreviewMix { songs, blend });
     }
-    /// One song around the transition: its waveform, beats and loudness. Returns how many beats it
-    /// was dragged by.
-    fn lane(&mut self, ui: &mut Ui, a: Rect, which: usize, song: &Track, blend: &Blend) -> i16 {
+    /// Draw one song and return the drag in beats and the bounds of its waveform.
+    fn lane(&mut self, ui: &mut Ui, a: Rect, which: usize, song: &Track, blend: &Blend, window: WaveWindow) -> (i16, Rect) {
         let info = 168.;
         self.cover(ui, sub(a, 0., 12., 48., 48.), &song.art, false, Icon::Music);
-        text(ui, sub(a, 58., 12., info - 66., 22.), &song.title, 14., Weight::Semibold, WHITE);
+        let artist = i18n::label(song.artist_names.trim());
         let tempo = self.tempo(&song.uri).cloned();
+        let lines = 1 + usize::from(!artist.is_empty()) + usize::from(tempo.is_some());
+        let mut y = (a.height() - 20. * lines as f32) * 0.5;
+        text(ui, sub(a, 58., y, info - 66., 20.), &song.title, 14., Weight::Semibold, WHITE);
+        if !artist.is_empty() {
+            y += 20.;
+            text(ui, sub(a, 58., y, info - 66., 20.), artist, 13., Weight::Regular, MUTED);
+        }
         if let Some(t) = &tempo {
+            y += 20.;
             let bpm = format!("{:.0} BPM", t.bpm);
             let w = ui.ctx.measure(&bpm, 12.5, Weight::Regular).x;
-            text(ui, sub(a, 58., 36., w + 2., 20.), &bpm, 12.5, Weight::Regular, MUTED);
+            text(ui, sub(a, 58., y, w + 2., 20.), &bpm, 12.5, Weight::Regular, MUTED);
             if 58. + w + 36. < info {
-                key_chip(ui, sub(a, 58. + w + 8., 36., 30., 20.), t)
+                key_chip(ui, sub(a, 58. + w + 8., y, 30., 20.), t)
             }
         }
         let b = Rect { min: vec2(a.left() + info, a.top()), max: a.max };
@@ -746,34 +802,33 @@ impl Desk {
         if r.hovered || r.held {
             ui.ctx.cursor = rust_glass::context::Cursor::ResizeHorizontal
         }
-        // Half a transition before it, the transition, and half of one after it.
         let length = blend.length_ms as f32;
         let speed = if which == 1 { blend.speed } else { 1. };
         let start = [blend.leave_ms, blend.enter_ms][which] as f32;
-        let x = |t: f32| b.left() + (t / length + 0.5) * 0.5 * b.width();
+        let x = |t: f32| window.x(b, t);
         let grid = self.grid(&song.uri);
         ui.painter().fill(b, 8., Color::white(0.05));
         ui.painter().fill(Rect { min: vec2(x(0.), b.top()), max: vec2(x(length), b.bottom()) }, 0., Color::white(0.06));
         let color = if which == 0 { text_color() } else { accent_color() };
         let heard = |t: f32| gain(which, blend.volume, t / length);
         if let Some(wave) = grid.as_ref().map(|g| &g.wave).filter(|w| !w.is_empty()) {
-            let (step, n) = (3., (b.width() / 3.) as usize);
+            let n = (b.width() / 3.) as usize;
             let mut p = ui.painter();
             for i in 0..n {
-                let t = ((i as f32 + 0.5) / n as f32 * 2. - 0.5) * length;
+                let t = window.time((i as f32 + 0.5) / n as f32);
                 let at = (start + t * speed) / song.duration_ms.max(1) as f32;
                 if !(0. ..1.).contains(&at) {
                     continue;
                 }
                 let bands = wave[((at * wave.len() as f32) as usize).min(wave.len() - 1)];
                 let tall = bands.into_iter().max().unwrap_or(0) as f32 / 255. * (b.height() - 16.);
-                let bar = Rect::from_center_size(vec2(b.left() + (i as f32 + 0.5) * step, b.center().y), vec2(1.8, tall.max(2.)));
+                let bar = Rect::from_center_size(vec2(x(t), b.center().y), vec2(1.8, tall.max(2.)));
                 p.fill(bar, 1., color.fade(0.2 + 0.7 * heard(t)))
             }
         }
         if let Some(g) = &grid {
             let ms = |t: f32| (start + t * speed).max(0.) as u32;
-            let (from, to) = (g.beats.partition_point(|b| b.0 < ms(-0.5 * length)), g.beats.partition_point(|b| b.0 < ms(1.5 * length)));
+            let (from, to) = (g.beats.partition_point(|b| b.0 < ms(window.start)), g.beats.partition_point(|b| b.0 < ms(window.end)));
             let mut p = ui.painter();
             for (at, first) in &g.beats[from..to] {
                 let line = vec2(x((*at as f32 - start) / speed), b.bottom() - if *first { 12. } else { 6. });
@@ -781,23 +836,23 @@ impl Desk {
             }
         }
         let y = |t: f32| b.bottom() - 6. - heard(t) * (b.height() - 12.);
-        let mut last = vec2(b.left(), y(-0.5 * length));
+        let mut last = vec2(b.left(), y(window.start));
         for i in 1..=48 {
-            let t = (i as f32 / 24. - 0.5) * length;
+            let t = window.time(i as f32 / 48.);
             let next = vec2(x(t), y(t));
             ui.painter().line(last, next, 1.5, color);
             last = next
         }
         ui.focus_ring(id, b, 8.);
         // A beat is as far as the hand has to go for the next one.
-        let beat = 60_000. / tempo.map_or(120., |t| t.bpm) / speed / length * 0.5 * b.width();
+        let beat = 60_000. / tempo.map_or(120., |t| t.bpm) / speed / (window.end - window.start) * b.width();
         let pulled = id.with("pulled");
         let mut far: f32 = if r.held { ui.ctx.get(pulled) } else { 0. };
         far += if r.held { r.delta.x } else { 0. };
         let beats = (far / beat).trunc();
         ui.ctx.set(pulled, far - beats * beat);
         let keys = if r.focused { ui.ctx.input.take_key(Key::Left) as i16 - ui.ctx.input.take_key(Key::Right) as i16 } else { 0 };
-        keys - beats as i16
+        (keys - beats as i16, b)
     }
 }
 pub(crate) fn mixable(track: &Track) -> bool {
@@ -812,6 +867,26 @@ fn setting(ui: &mut Ui, label: &str, choices: &[&str], on: &mut usize) {
     ui.in_rect(label, sub(a, 168., 3., w, 34.), |ui| {
         ComboBox::new(on, choices).width(w).max_height(260.).show(ui);
     });
+}
+
+#[test]
+fn preview_and_waves_share_the_same_time_scale() {
+    let area = rect(100., 0., 400., 152.);
+    let mut blend = Blend { leave_ms: 30_000, length_ms: 8_000, ..Default::default() };
+    let window = WaveWindow::new(&blend);
+    assert_eq!(window.x(area, 0.), 200.);
+    assert_eq!(window.x(area, 4_000.), area.center().x);
+    assert_eq!(window.x(area, 8_000.), 400.);
+
+    // A short mix still shows the whole preview, including both solo sections.
+    blend.length_ms = 2_000;
+    let short = WaveWindow::new(&blend);
+    assert_eq!(short.time(0.), -3_000.);
+    assert_eq!(short.time(1.), 3_500.);
+    assert_eq!(short.x(area, short.time(0.25)), 200.);
+    assert_eq!(short.x(area, short.time(0.75)), 400.);
+    blend.leave_ms = 1_200;
+    assert_eq!(WaveWindow::new(&blend).time(0.), -1_200.);
 }
 
 #[test]

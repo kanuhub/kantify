@@ -19,7 +19,7 @@ use crate::icon::Icon;
 pub(crate) const ATLAS_SIZE: u32 = 2048;
 /// The glyph atlas grows to this size before it is ever cleared.
 pub(crate) const MAX_ATLAS_SIZE: u32 = 4096;
-pub(crate) const SPRITE_ATLAS_SIZE: u32 = 1024;
+pub(crate) const SPRITE_ATLAS_SIZE: u32 = 512;
 
 /// Font weight.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
@@ -483,6 +483,15 @@ impl TextEngine {
         self.layouts.len()
     }
 
+    /// Clears stale shaped text layouts when the window is hidden or minimized,
+    /// keeping layouts used on the last rendered frame to avoid restore flicker.
+    pub fn trim_idle(&mut self) {
+        let f = self.frame;
+        self.layouts.retain(|_, v| f.saturating_sub(v.1) <= 1);
+        self.layouts.shrink_to_fit();
+        self.swash = SwashCache::new();
+    }
+
     pub(crate) fn begin_frame(&mut self, ppp: f32, time: f64) {
         self.frame += 1;
         self.time = time;
@@ -886,5 +895,19 @@ mod tests {
         let mut t = TextEngine::new_deferred(|| {});
         let l = t.layout("Hello", &TextStyle::new(15.0));
         assert!(l.size.x > 0.0 && l.size.y > 0.0);
+    }
+
+    #[test]
+    fn trim_idle_clears_cached_layouts() {
+        let mut t = TextEngine::new();
+        let _ = t.layout("cached", &TextStyle::new(14.0));
+        assert_eq!(t.cached_layouts(), 1);
+        // Current-frame layout is kept across idle trim to avoid restore flicker.
+        t.trim_idle();
+        assert_eq!(t.cached_layouts(), 1);
+        t.begin_frame(1.0, 1.0);
+        t.begin_frame(1.0, 2.0);
+        t.trim_idle();
+        assert_eq!(t.cached_layouts(), 0);
     }
 }

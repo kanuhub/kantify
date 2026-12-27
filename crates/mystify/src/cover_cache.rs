@@ -75,7 +75,7 @@ pub fn load(url: &str) -> Option<Vec<u8>> {
 
 pub fn store(url: &str, bytes: &[u8]) {
     let seq = WRITES.fetch_add(1, Ordering::Relaxed);
-    let prune_now = seq % 8 == 7;
+    let prune_now = seq % 64 == 63;
     store_at(&dir(), url, bytes, seq, prune_now);
 }
 

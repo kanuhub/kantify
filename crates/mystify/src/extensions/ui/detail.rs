@@ -63,14 +63,7 @@ impl Desk {
             go_back |= self.carry_out(ui.ctx, &item.file, &item.meta.name, act);
         }
         if let Some((art, source)) = enlarge {
-            self.v.enlarged_art = Some(ArtworkPreview {
-                art,
-                source,
-                round: false,
-                gallery: true,
-                opened: ui.ctx.time,
-                closing: None,
-            });
+            self.v.enlarged_art = Some(ArtworkPreview::new(art, source, false, true, ui.ctx.time));
         }
         if go_back {
             self.v.next_transition = Some(Transition::SlideX(-1.0));
@@ -99,7 +92,7 @@ impl Desk {
                 } else if item.enabled {
                     (accent_color().fade(0.22), accent_color().lerp(WHITE, 0.3))
                 } else {
-                    (Color::white(0.08), WHITE)
+                    (tone(0.08), WHITE)
                 };
                 let mut p = ui.painter();
                 p.fill(icon_rect, 18., back);
@@ -160,7 +153,7 @@ impl Desk {
                         break;
                     }
                     let tr_rect = rect(tx, top.top() + 62., tw, 20.);
-                    ui.painter().fill(tr_rect, Corner::Capsule, Color::white(0.075));
+                    ui.painter().fill(tr_rect, Corner::Capsule, tone(0.075));
                     center(ui, tr_rect, tag, 11.5, Weight::Semibold, muted_color());
                     tx += tw + 6.;
                 }
@@ -239,7 +232,7 @@ impl Desk {
                         {
                             let mut p = ui.painter();
                             p.fill(slot, 12., Color::black(0.32));
-                            p.stroke(slot, 12., 1., Color::white(0.08 + 0.16 * ih));
+                            p.stroke(slot, 12., 1., tone(0.08 + 0.16 * ih));
                         }
                         self.cover_plain(ui, slot.shrink(4.), art, Icon::Photo);
                         if ih > 0.05 {
@@ -290,7 +283,7 @@ impl Desk {
                 let open = self.extensions.expanded.contains(&key);
                 let hdr = row(ui, 30.);
                 let (hr, hh) = hit(ui, ("ext-src-toggle", &item.file), hdr, tr("Source preview"));
-                ui.painter().fill(hdr, 10., Color::white(0.04 * hh));
+                ui.painter().fill(hdr, 10., tone(0.04 * hh));
                 text(
                     ui,
                     sub(hdr, 8., 0., hdr.width() - 40., 30.),
@@ -365,7 +358,7 @@ fn detail_about(ui: &mut Ui, item: &ExtSnapshot) {
             perms.join(" • ")
         };
         let pr = row(ui, 30.);
-        ui.painter().fill(pr, 10., Color::white(0.04));
+        ui.painter().fill(pr, 10., tone(0.04));
         text(
             ui,
             sub(pr, 12., 0., 116., 30.),
@@ -393,8 +386,8 @@ fn detail_usage(ui: &mut Ui, item: &ExtSnapshot) {
             section_heading(ui, tr("Examples & Usage"));
             for (idx, ex) in item.meta.examples.iter().enumerate() {
                 let paint = |p: &mut Painter<'_>, r: Rect| {
-                    p.fill(r, 12., Color::white(0.038));
-                    p.stroke(r, 12., 1., Color::white(0.065));
+                    p.fill(r, 12., tone(0.038));
+                    p.stroke(r, 12., 1., tone(0.065));
                 };
                 backed(ui, ("ext-ex-row", &item.file, idx), vec2(12., 10.), paint, |ui| {
                     let old_sp = ui.spacing;

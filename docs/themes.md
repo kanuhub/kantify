@@ -1,43 +1,68 @@
 # Make a theme
 
-A theme changes the colors, corners, spacing, sizes, font and wallpaper of Mystify. You can make one
-in Settings without any code, or write the file yourself.
+A theme is a file with code. Variables set the colors, corners, spacing, sizes, font and wallpaper of
+Mystify, and where some of its parts are. A [script](#scripts) lets it change while the music plays. If you
+don't write code, you can [use the pickers in Settings](#without-code).
 
-## In Settings
+## Pick a ready-made theme
 
-1. Open **Settings → Appearance** and choose **New theme**. It starts with the look you have now.
-2. Give it a name.
-3. Open **Colors** and **Shapes and sizes** and change what you like. The app follows right away.
-4. For another font, type its name under **Font**. It has to be installed on your computer.
+**Settings → Appearance** starts with three choices: Liquid Glass, Mystify and **Themes**. The last
+one opens the gallery. A theme from there sets the whole look, including the layout it is made for.
 
-Mystify saves as you go. Your theme sits next to the built-in ones, so you can switch at any time.
+Four of them have a script. Dynamic puts the cover of the song behind the app and has a button for light
+and dark colors, Chameleon colors every panel to match the cover, Daylight follows the clock, and Spectrum
+goes through the rainbow once per song. What you can change about them is below the gallery.
 
-**Remove theme** takes it off the list. Its file stays in the themes folder with `.bak` at the end.
+Liquid Glass has the ready-made themes only. Your own themes use the Mystify layout.
+
+## Make your own
+
+1. Open **Settings → Appearance**, choose the **Mystify** layout and then **Themes**.
+2. Choose **New theme**. Mystify makes a file with the look you have now and opens it. You can also pick a
+   ready-made theme for that layout and choose **Change a copy** to start with everything it has.
+3. Change the [variables](#variables) and the [script](#scripts), then save. The app follows about a second
+   later.
+
+**Edit code** below your theme opens the file again. **Themes folder** has all of your files, with a copy of
+this guide.
+
+**Remove theme** takes your theme off the list. Its file stays in the themes folder with `.bak` at the end.
 Take that ending away to get the theme back.
+
+### Without code
+
+Open **Change without code** below your theme. **Colors**, **Shapes and sizes** and **Arrangement** have
+pickers for most variables. For another font, type its name under **Font**. It has to be installed on your
+computer. Mystify writes what you choose into the file and saves as you go.
 
 ## Share a theme
 
+The quick way is **Copy theme** below your theme. Paste it into a chat or a post. Whoever wants it copies
+that text and presses **Ctrl+V** in Mystify.
+
+A wallpaper doesn't fit into text, so send the files of a theme that has one:
+
 1. Choose **Themes folder** in **Settings → Appearance**.
-2. Send the `.css` file of your theme. If it has a wallpaper, send that picture too.
+2. Send the `.css` file of your theme and the picture.
 
 To use a theme somebody sent you, drop the `.css` file on the Mystify window, or choose
 **Add theme…**. Keep its wallpaper in the same folder when you do, and Mystify takes both.
 
-A theme can't run anything or reach the internet. It only changes how the app looks.
+A theme can only change how the app looks. That goes for one with a script too: it can't control the
+music, see your library, open files or reach the internet.
 
-To have your theme come with Mystify, [suggest it](https://github.com/Angelydapeely56/Mystify#suggest-a-feature)
-with the file and a screenshot.
+To have everybody find your theme in the gallery, see [Add a theme to the gallery](#add-a-theme-to-the-gallery).
 
-## Write the file yourself
+## What is in the file
 
-Every `.css` file in the themes folder is a theme. Choose **Open file** below your theme to edit it.
-Mystify shows your changes about a second after you save.
+Every `.css` file in the themes folder is a theme.
 
 ```css
 /*
  * @name Neon night
  * @author You
  * @layout spotify
+ * @about City lights after dark.
  */
 
 :root {
@@ -69,7 +94,8 @@ The lines at the top are optional:
 | --- | --- |
 | `@name` | The name in Settings. Without it, the name of the file |
 | `@author` | Who made it |
-| `@layout` | `glass` or `spotify`. Switches to that layout when the theme is chosen |
+| `@layout` | `spotify`, which is the Mystify layout. Only themes of the gallery can have `glass` for Liquid Glass |
+| `@about` | What it is like, in a short sentence. The gallery shows it |
 
 ## Variables
 
@@ -83,6 +109,7 @@ The lines at the top are optional:
 | `--text`, `--muted`, `--faint` | Text, from strongest to weakest |
 | `--ink` | Text and icons on top of bright colors |
 | `--panel`, `--raised`, `--hover` | Panels, the cards on them, and cards under the pointer |
+| `--panel-border` | A line around the panels of the Mystify layout. Without it there is none |
 | `--popup` | Menus and dialogs |
 | `--button-bg`, `--button-hover-bg`, `--button-color`, `--button-border` | Buttons |
 | `--button-active-bg`, `--button-active-color` | Selected buttons |
@@ -110,6 +137,26 @@ keep one color, or `transparent` for no glow.
 
 Values outside these limits are set to the nearest one, so pages always have room.
 
+### Arrangement
+
+These change where things are and how they are drawn. The first value is the usual one.
+
+| Variable | Values | What it does |
+| --- | --- | --- |
+| `--player` | `bottom`, `top` | Where the player is. `top` puts it below the search |
+| `--library` | `left`, `right` | The side of the window where the library is. One that hides itself always comes from the left edge |
+| `--player-frame` | `off`, `on` | A panel of its own around the player |
+| `--panel-titles` | `off`, `on` | The name of each panel on its upper edge, as in a terminal |
+| `--lists` | `plain`, `lines`, `stripes` | Lines between songs, or every second one shaded |
+| `--title-case` | `normal`, `upper`, `lower` | The letters of page and section titles |
+| `--player-cover` | `square`, `record` | `record` turns the cover in the player into a record that spins while it plays |
+| `--player-album` | `off`, `on` | The name of the album below the artist in the player |
+| `--backdrop` | `none`, `cover`, `moving` | The blurred cover of the song behind see-through panels. `moving` lets it drift while music plays |
+| `--page-tint` | `0%` to `100%` | How much of the cover's color shows at the top of a page |
+
+`--player`, `--library`, `--player-frame`, `--panel-titles`, `--backdrop` and `--page-tint` belong to the
+Mystify layout. Liquid Glass always has the cover behind it. In Settings, all but the last are under **Change without code → Arrangement**.
+
 ### Glass
 
 | Variable | Sets |
@@ -129,37 +176,103 @@ Values outside these limits are set to the nearest one, so pages always have roo
 These four work only in theme files. A **Custom background** chosen in Settings goes over the
 wallpaper of the theme.
 
+### Light themes
+
+A theme with a light `--bg-top` is a light theme. Lines, sliders and cards under the pointer turn dark by
+themselves, so you only choose the colors. Set `--text`, `--muted` and `--faint` to dark ones.
+
+## Scripts
+
+A theme can have one `<script>` with JavaScript, after the variables. It runs while the theme is chosen:
+
+```html
+:root {
+  --bg-top: #101418;
+  --panel: #1a2128;
+  --accent: #8fc7ff;
+}
+
+<script>
+const { theme, Player, settings } = Mystify;
+
+settings.define([{ id: "soft", type: "toggle", label: "Soft colors", default: false }]);
+
+function paint() {
+    const cover = Player.data?.item?.color;
+    if (!cover) return theme.reset();
+    const accent = theme.shade(cover, 0.7, settings.get("soft") ? 0.4 : 1);
+    theme.set({ accent: theme.readable(accent, "#1a2128") });
+}
+
+Player.addEventListener("colorchange", paint);
+settings.onChange(paint);
+paint();
+</script>
+```
+
+`theme.set` takes the variables above without the dashes: `--bg-top` is `bgTop`. Each call replaces the one
+before, and what you leave out comes from the file. Colors fade over to the new ones. The font and wallpaper
+can't be set this way.
+
+| Call | What it does |
+| --- | --- |
+| `theme.set({ … })`, `theme.reset()` | Sets variables, or goes back to those in the file |
+| `theme.readable(color, on, least)` | The color, made lighter or darker until it can be read on `on`. `least` is the contrast, `4.5` unless you set it |
+| `theme.shade(color, lightness, saturation)` | The same color with another lightness, from `0` to `1`. The last number is the most saturation it may have |
+| `theme.mix(a, b, t)` | A color between two others. `t` goes from `0` to `1` |
+| `theme.hsl(hue, saturation, lightness)` | A color from its hue in degrees |
+| `theme.contrast(a, b)` | From `1` to `21` |
+| `Player.data.item.color` | The color of the cover, or `null` until it is known |
+| `Player.addEventListener("colorchange", fn)` | Another song, or its color is known now. There are also `songchange`, `onplaypause` and `onprogress` |
+| `Player.getProgressPercent()` | How far the song is, from `0` to `1` |
+| `settings.define([ … ])`, `settings.get(id)`, `settings.onChange(fn)` | Options that people see below the theme in Settings |
+| `new Mystify.Topbar.Button(label, icon, fn)` | A button at the top of the app |
+| `setInterval(fn, ms)` | For what changes with time |
+
+These calls take colors as `#rrggbb`. If something in your script goes wrong, the message is below the
+theme in Settings. The [themes of the gallery](https://github.com/Angelydapeely56/Mystify/tree/main/themes)
+are good examples to start from.
+
+A script can also show a short message and use keyboard shortcuts. For anything beyond the look of the app,
+such as skipping songs or using the internet, write an
+[extension](https://github.com/Angelydapeely56/Mystify/blob/main/docs/extensions.md). People choose what
+an extension may do, and nobody is asked about a theme.
+
 ## What a theme can't change
 
-Mystify is not a web page, so other CSS has no effect. A theme can't move buttons, hide parts of the
-app or add new ones. Some of that is in Settings:
+Mystify is not a web page, so other CSS has no effect. Apart from what is under
+[Arrangement](#arrangement), a theme can't move parts of the app, or hide them. Some of that is in Settings:
 
 - **Settings → Appearance** has the layout, the zoom, the columns of song lists and a library that
   shows only covers.
 - Drag the edge of the library or the right panel to make it wider.
 - The sections on Home can be moved and hidden.
 
-New buttons are possible with an
-[extension](https://github.com/Angelydapeely56/Mystify/blob/main/docs/extensions.md).
-
 ## Change every theme at once
 
 **Custom CSS (hot-reload)** in **Settings → Appearance** opens `custom.css`. What you set there goes on
 top of whichever theme you choose. It takes the same variables, except the font and wallpaper ones.
 
-## Colors that change by themselves
+## Colors from an extension
 
-An extension can set the same variables while the app runs, for example to match the cover:
+An extension has `Mystify.theme` too. What it sets goes on top of the theme, its script and `custom.css`.
 
-```js
-Mystify.theme.set({ accent: "#5cc8ff", buttonRadius: "6px" });
-Mystify.theme.reset();
-```
+## Add a theme to the gallery
 
-This goes on top of the theme and `custom.css`. The font and wallpaper can't be set this way.
+The themes of the gallery are the `.css` files in the
+[`themes`](https://github.com/Angelydapeely56/Mystify/tree/main/themes) folder of the repository.
+Yours can be the next one:
 
-## Add a theme to the app
+1. Fill in `@name`, `@author`, `@layout` and `@about`.
+2. Set at least `--bg-top`, `--bg-bottom`, `--panel`, `--raised`, `--hover`, `--text`, `--muted` and
+   `--accent`. Leave out `--wallpaper`, because pictures don't come with the app.
+3. Put the file in `themes` and add its name to `FILES` in
+   [`gallery.rs`](https://github.com/Angelydapeely56/Mystify/blob/main/crates/mystify/src/themes/gallery.rs).
+4. Run `cargo test -p mystify gallery`. It tells you when a text would be hard to read on its background.
+5. Open a pull request with a screenshot.
 
-Built-in themes are one line each in
+If you don't use Git, [suggest your theme](https://github.com/Angelydapeely56/Mystify#suggest-a-feature)
+with the file and a screenshot, and somebody can add it for you.
+
+The color sets below **Colors** are one line each in
 [`themes.rs`](https://github.com/Angelydapeely56/Mystify/blob/main/crates/mystify/src/themes.rs).
-[Change the app](https://github.com/Angelydapeely56/Mystify/blob/main/docs/app.md) has the steps.

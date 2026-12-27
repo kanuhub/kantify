@@ -33,15 +33,38 @@ impl Word {
     }
 }
 
-/// How long line `n` lasts.
+/// Explicit end timestamp of a line's own words (ignoring attached backing vocals).
+fn explicit_line_end(line: &lyrics::LyricLine) -> Option<u64> {
+    line.end_ms
+        .filter(|&ms| ms > line.start_ms)
+        .into_iter()
+        .chain(line.syllables.last().and_then(|s| s.end_ms).filter(|&ms| ms > line.start_ms))
+        .max()
+}
+
+/// Explicit end timestamp of a line including any attached supporting vocal syllables.
+fn explicit_active_end(line: &lyrics::LyricLine) -> Option<u64> {
+    explicit_line_end(line)
+        .into_iter()
+        .chain(line.background_syllables.last().and_then(|s| s.end_ms).filter(|&ms| ms > line.start_ms))
+        .max()
+}
+
+/// How long line `n` lasts. Preserves explicit overlapping end timestamps instead of truncating at the next line.
 pub fn interval(l: &lyrics::Lyrics, n: usize, duration: u64) -> u64 {
     let x = &l.lines[n];
     let next = if x.is_background {
-        l.lines.get(n + 1).map(|p| p.start_ms).unwrap_or(duration)
+        l.lines[n + 1..].iter().find(|p| p.start_ms > x.start_ms).map(|p| p.start_ms).unwrap_or(duration)
     } else {
-        l.lines[n + 1..].iter().find(|p| !p.is_background).map(|p| p.start_ms).unwrap_or(duration)
+        l.lines[n + 1..].iter().find(|p| !p.is_background && p.start_ms > x.start_ms).map(|p| p.start_ms).unwrap_or(duration)
     };
-    x.end_ms.filter(|ms| *ms > x.start_ms).unwrap_or(next).min(next).saturating_sub(x.start_ms).max(1)
+    let syl_end = x.syllables.last().and_then(|s| s.end_ms).filter(|&ms| ms > x.start_ms);
+    let until = match x.end_ms.filter(|&ms| ms > x.start_ms) {
+        Some(end) => end,
+        None => syl_end.filter(|&ms| ms > next).unwrap_or(next),
+    };
+    let bounded = if duration > x.start_ms { until.min(duration) } else { until };
+    bounded.saturating_sub(x.start_ms).max(1)
 }
 /// Chinese and Japanese are written without spaces. There every letter stands on its own.
 fn dense(c: char) -> bool {
@@ -216,7 +239,8 @@ pub fn rows(l: &lyrics::Lyrics, duration: u64) -> Vec<Row> {
         }
         if !quiet {
             let words = words(x, interval(l, i, duration));
-            end = words.last().map_or(x.start_ms, |w| w.until);
+            let row_end = words.last().map_or(x.start_ms, |w| w.until);
+            end = end.max(row_end);
             out.push(line(i, words))
         } else if let Some(r) = out.last_mut().filter(|r| r.line.is_none()) {
             r.until = until;
@@ -226,27 +250,92 @@ pub fn rows(l: &lyrics::Lyrics, duration: u64) -> Vec<Row> {
     out
 }
 
-/// Focuses the latest started row, holding an earlier lead until both its
-/// explicit lead word end and attached backing word end have finished.
+/// Focuses the primary row for smooth scrolling. Keeps scroll anchored on an
+/// earlier still-singing lead line when the latest row is a supporting vocal,
+/// has already finished, or is a shorter ad-lib nested inside that lead's span.
 pub fn focused_row(rows: &[Row], l: &lyrics::Lyrics, now: u64) -> Option<usize> {
     let latest = rows.partition_point(|r| r.from <= now).checked_sub(1)?;
-    let latest_is_lead = rows[latest].line.is_some_and(|i| !l.lines[i].is_background);
-    if latest_is_lead {
-        return Some(latest);
-    }
+    let latest_line = rows[latest].line.map(|i| &l.lines[i]);
+    let latest_is_bg = latest_line.is_some_and(|line| line.is_background);
+    let latest_end = latest_line.and_then(explicit_active_end);
     for idx in 0..latest {
         if rows[idx].from > now {
             break;
         }
         let Some(line_idx) = rows[idx].line else { continue };
         let line = &l.lines[line_idx];
-        let lead_end = line.syllables.last().and_then(|s| s.end_ms);
-        let bg_end = line.background_syllables.last().and_then(|s| s.end_ms);
-        if lead_end.is_some_and(|e| e > now) || bg_end.is_some_and(|e| e > now) {
+        if line.is_background {
+            continue;
+        }
+        let Some(end) = explicit_active_end(line) else { continue };
+        if end <= now {
+            continue;
+        }
+        if latest_is_bg || latest_end.is_some_and(|le| le <= now || le <= end) {
             return Some(idx);
         }
     }
     Some(latest)
+}
+
+/// Whether row `idx` is active at `now`. Multiple rows can be active at once
+/// when overlapping vocals, duets, or ad-libs are sung simultaneously.
+pub fn is_row_active(rows: &[Row], l: &lyrics::Lyrics, idx: usize, focused: Option<usize>, now: u64) -> bool {
+    if focused == Some(idx) {
+        return true;
+    }
+    let Some(row) = rows.get(idx) else { return false };
+    let Some(line_idx) = row.line else { return false };
+    if now < row.from {
+        return false;
+    }
+    let line = &l.lines[line_idx];
+    if explicit_active_end(line).is_some_and(|end| now < end) {
+        return true;
+    }
+    if line.is_background && now < row.until {
+        return true;
+    }
+    focused.is_some_and(|f| rows.get(f).is_some_and(|fr| fr.from == row.from) && now < row.until)
+}
+
+/// Whether line `idx` in `l` is active at `now` (used by compact views without a full `Row` table).
+pub fn is_line_active(l: &lyrics::Lyrics, idx: usize, focused: Option<usize>, now: u64) -> bool {
+    if focused == Some(idx) {
+        return true;
+    }
+    let Some(line) = l.lines.get(idx) else { return false };
+    if now < line.start_ms {
+        return false;
+    }
+    if explicit_active_end(line).is_some_and(|end| now < end) {
+        return true;
+    }
+    focused.is_some_and(|f| l.lines.get(f).is_some_and(|fl| fl.start_ms == line.start_ms))
+}
+
+/// Milliseconds until the next row starts or an active overlapping row ends after `now`.
+pub fn next_lyric_transition(rows: &[Row], l: &lyrics::Lyrics, now: u64) -> Option<u64> {
+    let mut next: Option<u64> = rows
+        .get(rows.partition_point(|r| r.from <= now))
+        .map(|r| r.from.saturating_sub(now).max(1));
+    let mut bump = |dt: u64| {
+        let dt = dt.max(1);
+        next = Some(next.map_or(dt, |cur| cur.min(dt)));
+    };
+    for row in rows {
+        if row.from > now {
+            break;
+        }
+        let Some(line_idx) = row.line else { continue };
+        let line = &l.lines[line_idx];
+        if let Some(end) = explicit_active_end(line).filter(|&e| e > now) {
+            bump(end - now);
+        } else if line.is_background && row.until > now {
+            bump(row.until - now);
+        }
+    }
+    next
 }
 
 fn supporting_window(syls: &[lyrics::Syllable]) -> Option<(u64, u64)> {
@@ -426,6 +515,76 @@ mod tests {
         assert_eq!(window, Some((16_732, 17_660)));
         assert_eq!(w.len(), 1);
         assert_eq!(w[0].from, 16_732);
+    }
+
+    #[test]
+    fn overlapping_vocals_and_adlibs_stay_simultaneously_active() {
+        let mut a = line("Hold on tight to me", 10_000, vec![cue(0, 10_000, Some(15_000))]);
+        a.end_ms = Some(15_000);
+        let mut adlib = line("(Yeah, yeah)", 11_500, vec![cue(0, 11_500, Some(12_400))]);
+        adlib.end_ms = Some(12_400);
+        let mut duet = line("I won't let go", 13_500, vec![cue(0, 13_500, Some(17_000))]);
+        duet.end_ms = Some(17_000);
+        let l = lyrics::Lyrics {
+            sync_type: "LINE_SYNCED".into(),
+            lines: vec![a, adlib, duet],
+            ..Default::default()
+        };
+        let r = rows(&l, 20_000);
+        // Overlapping lead keeps its full explicit duration rather than truncating at the ad-lib.
+        assert_eq!(interval(&l, 0, 20_000), 5_000);
+        // No phantom instrumental dots inserted between overlapping vocals.
+        assert!(r.iter().skip(1).all(|row| row.line.is_some()));
+
+        let active_lines = |now: u64| -> Vec<usize> {
+            let f = focused_row(&r, &l, now);
+            r.iter()
+                .enumerate()
+                .filter(|&(idx, _)| is_row_active(&r, &l, idx, f, now))
+                .filter_map(|(_, row)| row.line)
+                .collect()
+        };
+        let focused_line = |now: u64| focused_row(&r, &l, now).and_then(|idx| r[idx].line);
+
+        // During nested ad-lib: both lead and ad-lib are active, scroll stays anchored on lead.
+        assert_eq!(active_lines(12_000), vec![0, 1]);
+        assert_eq!(focused_line(12_000), Some(0));
+        // After ad-lib ends while lead still sings: only lead is active, scroll still on lead.
+        assert_eq!(active_lines(12_800), vec![0]);
+        assert_eq!(focused_line(12_800), Some(0));
+        // During duet overlap extending past lead: both lead and duet are active, scroll advances monotonically.
+        assert_eq!(active_lines(14_200), vec![0, 2]);
+        assert_eq!(focused_line(14_200), Some(2));
+        // After lead ends: only duet stays active.
+        assert_eq!(active_lines(15_500), vec![2]);
+        assert_eq!(focused_line(15_500), Some(2));
+        // Wakeup schedule hits exact overlap end without spinning.
+        assert_eq!(next_lyric_transition(&r, &l, 12_000), Some(400));
+        assert_eq!(next_lyric_transition(&r, &l, 14_200), Some(800));
+    }
+
+    #[test]
+    fn simultaneous_start_lrc_lines_both_stay_active() {
+        let l = lyrics::Lyrics {
+            sync_type: "LINE_SYNCED".into(),
+            lines: vec![
+                line("Voice one", 5_000, vec![]),
+                line("Voice two", 5_000, vec![]),
+                line("Next line", 9_000, vec![]),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(interval(&l, 0, 15_000), 4_000);
+        assert_eq!(interval(&l, 1, 15_000), 4_000);
+        let r = rows(&l, 15_000);
+        let f = focused_row(&r, &l, 6_000);
+        let active: Vec<usize> = r
+            .iter()
+            .enumerate()
+            .filter(|&(idx, _)| is_row_active(&r, &l, idx, f, 6_000))
+            .filter_map(|(_, row)| row.line)
+            .collect();
+        assert_eq!(active, vec![0, 1]);
     }
 
 }

@@ -13,10 +13,11 @@ use std::time::Duration;
 /// LRCLIB asks clients to say who they are.
 const LRCLIB_AGENT: &str = concat!("Mystify/", env!("CARGO_PKG_VERSION"));
 /// How long community lyrics may still take once Spotify has answered:
-/// `[word-synced, line-or-unsynced, spotify-errored]`.
-const COMMUNITY_WAIT: [Duration; 3] = [
+/// `[word-synced, line-synced, unsynced-or-empty, spotify-errored]`.
+const COMMUNITY_WAIT: [Duration; 4] = [
     Duration::from_millis(350),
     Duration::from_millis(800),
+    Duration::from_millis(1800),
     Duration::from_millis(3500),
 ];
 const MAX_LYRICS_API_BYTES: usize = 512 * 1024;
@@ -882,6 +883,20 @@ fn parse_lrclib(v: &Value) -> Option<Lyrics> {
     Some(l)
 }
 
+fn fold_latin_diacritic(ch: char) -> char {
+    match ch {
+        'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' => 'a',
+        'é' | 'è' | 'ê' | 'ë' => 'e',
+        'í' | 'ì' | 'î' | 'ï' => 'i',
+        'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ø' => 'o',
+        'ú' | 'ù' | 'û' | 'ü' => 'u',
+        'ñ' => 'n',
+        'ç' => 'c',
+        'ý' | 'ÿ' => 'y',
+        _ => ch,
+    }
+}
+
 fn normalize_match_name(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     let mut last_space = true;
@@ -893,7 +908,7 @@ fn normalize_match_name(value: &str) -> String {
         };
         if ch.is_alphanumeric() {
             for lower in ch.to_lowercase() {
-                out.push(lower);
+                out.push(fold_latin_diacritic(lower));
             }
             last_space = false;
         } else if !last_space {
@@ -1493,23 +1508,118 @@ async fn load_lyricsplus(
     parse_lyricsplus_checked(&body, title, match_artists, album, duration_ms)
 }
 
+fn pick_lrclib_search(
+    results: &[Value],
+    title: &str,
+    artist: &str,
+    album: &str,
+    duration_ms: u64,
+) -> Option<Lyrics> {
+    let want_sec = duration_ms as f64 / 1000.0;
+    let want_album = normalize_match_name(album);
+    let mut best: Option<((u8, u8, bool, i64), Lyrics)> = None;
+    for hit in results {
+        let Some(obj) = hit.as_object() else { continue };
+        if obj.get("instrumental").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let raw_name = obj.get("trackName").and_then(Value::as_str).unwrap_or("");
+        let raw_artist = obj.get("artistName").and_then(Value::as_str).unwrap_or("");
+        let raw_album = obj.get("albumName").and_then(Value::as_str).unwrap_or("");
+        if !titles_compatible(title, raw_name) {
+            continue;
+        }
+        if !artists_compatible(artist, raw_artist) {
+            continue;
+        }
+        if album_is_unwanted_variant(title, album, raw_album) {
+            continue;
+        }
+        let mut dur_bucket = 1u8;
+        let mut neg_diff_ms = 0i64;
+        if duration_ms > 0 {
+            if let Some(dur) = obj.get("duration").and_then(Value::as_f64) {
+                let diff = (dur - want_sec).abs();
+                if diff > 5.0 {
+                    continue;
+                }
+                dur_bucket = if diff <= 1.5 {
+                    3
+                } else if diff <= 3.0 {
+                    2
+                } else {
+                    1
+                };
+                neg_diff_ms = -((diff * 1000.0).round() as i64);
+            }
+        }
+        let Some(lyrics) = parse_lrclib(hit) else { continue };
+        if lyrics.lines.is_empty() {
+            continue;
+        }
+        let prec = precision(&lyrics);
+        let album_exact = !want_album.is_empty() && normalize_match_name(raw_album) == want_album;
+        let key = (prec, dur_bucket, album_exact, neg_diff_ms);
+        if best.as_ref().is_none_or(|(best_key, _)| key > *best_key) {
+            best = Some((key, lyrics));
+        }
+    }
+    best.map(|(_, l)| l)
+}
+
 async fn load_lrclib(
     api: &ApiClient,
     title: &str,
     artist: &str,
+    match_artists: &str,
     album: &str,
     duration_ms: u64,
 ) -> Option<CommunityCandidate> {
     let seconds = (duration_ms as f64 / 1000.).round().to_string();
     let query = [("track_name", title), ("artist_name", artist), ("album_name", album), ("duration", &seconds)];
-    let url = reqwest::Url::parse_with_params("https://lrclib.net/api/get", query).ok()?;
-    let bytes = api
-        .get_public_bytes_limited(url.as_str(), &[("User-Agent", LRCLIB_AGENT)], MAX_LYRICS_API_BYTES)
-        .await
-        .ok()?;
-    let lyrics = parse_lrclib(&serde_json::from_slice(&bytes).ok()?)?;
+    let exact = match reqwest::Url::parse_with_params("https://lrclib.net/api/get", query) {
+        Ok(url) => api
+            .get_public_bytes_limited(url.as_str(), &[("User-Agent", LRCLIB_AGENT)], MAX_LYRICS_API_BYTES)
+            .await
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .and_then(|v| parse_lrclib(&v)),
+        Err(_) => None,
+    };
+    if let Some(lyrics) = &exact {
+        if precision(lyrics) >= 2 {
+            return Some(CommunityCandidate {
+                lyrics: exact.unwrap(),
+                metadata_verified: true,
+            });
+        }
+    }
+    // Exact album lookup missed or only returned unsynced text; search for the same
+    // recording under alternate albums/capitalization on LRCLIB.
+    let clean_title = clean_search_title(title);
+    let clean_artist = clean_search_artist(artist);
+    let searched = match reqwest::Url::parse_with_params(
+        "https://lrclib.net/api/search",
+        [("track_name", clean_title.as_str()), ("artist_name", clean_artist.as_str())],
+    ) {
+        Ok(url) => api
+            .get_public_bytes_limited(url.as_str(), &[("User-Agent", LRCLIB_AGENT)], MAX_LYRICS_API_BYTES)
+            .await
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .and_then(|v| v.as_array().and_then(|arr| pick_lrclib_search(arr, title, match_artists, album, duration_ms))),
+        Err(_) => None,
+    };
+    let best = match (exact, searched) {
+        (Some(a), Some(b)) => {
+            if precision(&b) > precision(&a) { b } else { a }
+        }
+        (Some(a), None) => a,
+        (None, Some(b)) => b,
+        (None, None) => return None,
+    };
     Some(CommunityCandidate {
-        lyrics,
+        lyrics: best,
         metadata_verified: true,
     })
 }
@@ -1852,7 +1962,7 @@ async fn fetch_community_into(
                 metadata_verified: true,
             })
     };
-    let lrc = load_lrclib(api, &t.title, artist, album, t.duration_ms);
+    let lrc = load_lrclib(api, &t.title, artist, match_artists, album, t.duration_ms);
     tokio::pin!(lp, bini, lrc);
     let (mut lp_done, mut bini_done, mut lrc_done) = (false, false, false);
     let deadline = tokio::time::sleep(Duration::from_secs(4));
@@ -1936,11 +2046,13 @@ pub async fn load_lyrics_with_track(
 
     if spotify_prec < 4 && !already_have_max {
         let wait = if spotify.is_err() {
-            COMMUNITY_WAIT[2]
+            COMMUNITY_WAIT[3]
         } else if spotify_prec >= 3 {
             COMMUNITY_WAIT[0]
-        } else {
+        } else if spotify_prec == 2 {
             COMMUNITY_WAIT[1]
+        } else {
+            COMMUNITY_WAIT[2]
         };
         let deadline = tokio::time::sleep(wait);
         tokio::pin!(deadline);
@@ -2541,5 +2653,74 @@ mod tests {
         };
         let picked = pick_best_lyrics(Ok(spotify), vec![jittery]).unwrap();
         assert_eq!(picked.provider.as_deref(), Some("musixmatch"));
+    }
+
+    #[test]
+    fn lrclib_search_folds_accents_and_prefers_synced_matching_duration() {
+        assert!(titles_compatible("Canción De Las Simples Cosas", "Cancion de las simples cosas"));
+        assert!(artists_compatible("Mercedes Sosa", "Mercedes Sosa"));
+
+        let results = vec![
+            json!({
+                "trackName": "Canción De Las Simples Cosas",
+                "artistName": "Mercedes Sosa",
+                "albumName": "A Quién Doy",
+                "duration": 171.0,
+                "plainLyrics": "Uno se despide\nLo mismo que un árbol"
+            }),
+            json!({
+                "trackName": "Canción de las Simples Cosas (En Vivo)",
+                "artistName": "Mercedes Sosa",
+                "albumName": "Acústico en Suiza",
+                "duration": 171.0,
+                "syncedLyrics": "[00:10.00] Uno se despide\n[00:22.00] Lo mismo que un árbol"
+            }),
+            json!({
+                "trackName": "Cancion De Las Simples Cosas",
+                "artistName": "Mercedes Sosa",
+                "albumName": "Serenata Para La Tierra De Uno",
+                "duration": 155.0,
+                "syncedLyrics": "[00:08.00] Uno se despide\n[00:20.00] Lo mismo que un árbol"
+            }),
+            json!({
+                "trackName": "Canción De Las Simples Cosas",
+                "artistName": "Mercedes Sosa",
+                "albumName": "Siempre - Una Vida En Canciones",
+                "duration": 171.0,
+                "syncedLyrics": "[00:09.90] Uno se despide\n[00:22.79] Lo mismo que un árbol"
+            }),
+        ];
+
+        let picked = pick_lrclib_search(
+            &results,
+            "Canción De Las Simples Cosas",
+            "Mercedes Sosa",
+            "A Quién Doy",
+            171_000,
+        )
+        .unwrap();
+        assert_eq!(picked.sync_type, "LINE_SYNCED");
+        assert_eq!(picked.lines[0].start_ms, 9_900);
+        assert_eq!(picked.lines[1].start_ms, 22_790);
+
+        let spotify_unsynced = Lyrics {
+            sync_type: "UNSYNCED".into(),
+            lines: vec![
+                LyricLine { words: "Uno se despide".into(), ..Default::default() },
+                LyricLine { words: "Lo mismo que un árbol".into(), ..Default::default() },
+            ],
+            provider: Some("musixmatch".into()),
+            ..Default::default()
+        };
+        let upgraded = pick_best_lyrics(
+            Ok(spotify_unsynced),
+            vec![CommunityCandidate {
+                lyrics: picked,
+                metadata_verified: true,
+            }],
+        )
+        .unwrap();
+        assert_eq!(upgraded.sync_type, "LINE_SYNCED");
+        assert_eq!(upgraded.provider_display_name.as_deref(), Some("LRCLIB"));
     }
 }

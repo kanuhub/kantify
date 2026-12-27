@@ -31,10 +31,18 @@ Mystify puts your music, synced lyrics, queue, Friend Activity, and listening st
 >
 > [![Support Mystify on Ko-fi](https://img.shields.io/badge/Support%20Mystify%20on-Ko--fi-ff5e5b?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/livasky)
 
-## What's new in 0.8.4
+## What's new in 0.9.1
 
 | Highlight | How it works |
 | --- | --- |
+| **Interactive zoomable cover art preview** | Click album, track, playlist, or artist artwork (or the hover expand button on cover art in Full-Screen Mode and Details) to open a centered lightbox with scroll/double-click zoom up to 300%, drag-to-pan inspection, keyboard zoom/pan shortcuts, and Escape or outside-click to close. |
+| **Simultaneous active lyric lines** | Overlapping vocals, duets, and ad-libs now stay active and animate simultaneously whenever their timestamps overlap or match, while scroll focus stays anchored on ongoing lead lines during short ad-libs. |
+| **Quick Equalizer & live visualizer in Full-Screen Mode** | Click the new **Equalizer** button beside Lyrics, Queue, and `...` in Full-Screen Mode to tweak Basic/Pro bands, presets, effects, and see the live frequency spectrum without leaving full-screen, plus an optional **Visualizer** toggle for a subtle live spectrum along the bottom edge. |
+| **Theme gallery, scriptable themes & light themes** | Browse ready-made looks under **Settings → Appearance → Themes**, copy/paste themes as text, rearrange panels or move the player bar, and write CSS + sandboxed JS themes that react to the playing track or time of day. |
+| **Liked Songs genre/mood chips & playlist save menu** | Filter **Liked Songs** by genre, mood, or activity chips at the top, click a liked song's heart to add or remove it across multiple playlists at once, and open an artist's **Liked Songs** in its own playable page. |
+| **Moving album background & Glass mix editor playhead** | Turn on **Settings → Appearance → Moving background** in Liquid Glass to drift blurred covers and colors while playing, and see artist credits plus a live playhead across both waveforms in the mix editor. |
+| **Per-song lyric timing & LRCLIB search fallback** | Click the clock icon below synced lyrics to save a per-song timing offset (applied in the mini player too), with diacritic folding and LRCLIB search fallback for more synced tracks. |
+| **Lower RAM/GPU usage, Friend Activity & multi-monitor fixes** | Streams large cached tracks from disk, frees GPU/RAM memory when minimized or in tray, caches Friend Activity with viewport culling, queues multiple offline playlist downloads, plays filtered playlist search results, and fixes mixed-DPI maximize & taskbar tracking on Windows. |
 | **Smart shuffle & playbar shuffle icons** | Pick **Smart shuffle** as a 4th shuffle style to mix Spotify-recommended similar tracks into shuffled playlists with sparkle badges in the queue. **Random**, **Balanced**, **Fresh**, and **Smart shuffle** each show their own distinct playbar icon. |
 | **Lower RAM & smoother UPnP / Sonos casting** | Streams cached tracks directly from disk instead of buffering whole songs in RAM, shares the live cache limit, advances the queue automatically at track end, and retries speaker discovery after Wi-Fi hiccups. |
 | **Accurate & tightly synced lyrics** | Cross-checks multi-source community lyrics against Spotify's official lyrics (text, ending alignment, and automatic master-offset sync), rejects wrong-song/tribute/remix mismatches, and keeps static lyrics cleanly unsynced. |
@@ -43,7 +51,7 @@ Mystify puts your music, synced lyrics, queue, Friend Activity, and listening st
 | **Desktop behind the glass (Windows)** | Turn on **Settings → Appearance → Desktop behind the glass** to make Mystify live frosted glass over whatever is behind the window in both layouts and the mini player. |
 | **Supporting vocals & multi-source lyrics** | Word-level synced backing vocals render cleanly beneath lead lines, powered by concurrent Spotify, LyricsPlus, BiniLyrics, and LRCLIB fetching. |
 | **Liquid Glass Recently played & Previous after restart** | Browse **Recently played** right inside the Liquid Glass queue (including other devices), and step back with **Previous** even after restarting Mystify. |
-| **Full Artist discography & Liked Songs by artist** | Artist pages now paginate complete **Albums**, **Singles & EPs**, **Compilations**, and **Features** shelves and show an expandable **Liked Songs** card for each artist. |
+| **Full Artist discography & Liked Songs by artist** | Artist pages now paginate complete **Albums**, **Singles & EPs**, **Compilations**, and **Features** shelves and have a **Liked Songs by** card that opens your liked songs of that artist as a list you can play. |
 | **Lyrics + Queue open together** | Keep synced **Lyrics** and **Queue** open side-by-side in both flat Mystify and Liquid Glass. |
 | **Faster startup, Startup display & stability fixes** | Instant cached Home & Library on Frame 1, remembered window position + **Startup display** selector, fixed shuffle queue re-adding, and rock-solid **Settings → Sound** layout when skipping tracks. |
 | **Local files in Spotify playlists & rich local playback** | Add PC local files to Spotify playlists, read track/disc tags, folder art, and embedded/sidecar lyrics, and tune the live cache limit slider (`128 MB` to `10 GB`). |
@@ -55,7 +63,7 @@ See [RELEASE_NOTES.md](RELEASE_NOTES.md) for the full changelog.
 1. Open [the latest release](https://github.com/Angelydapeely56/Mystify/releases/latest). Download **Mystify-\*-Setup.exe** to install or **Mystify-\*-Portable.exe** to run without installing.
 2. Windows builds are unsigned. In PowerShell, verify the download by comparing its hash with the matching line in **SHA256SUMS.txt** on the release page (discard the file if they differ):
    ```powershell
-   Get-FileHash -Algorithm SHA256 -LiteralPath '.\Mystify-0.8.4-Setup.exe'
+   Get-FileHash -Algorithm SHA256 -LiteralPath '.\Mystify-0.9.1-Setup.exe'
    ```
 3. Run the verified file, sign in with Spotify, and select **This computer** in Devices for local playback. Some features require Spotify Premium.
 
@@ -70,7 +78,9 @@ See [RELEASE_NOTES.md](RELEASE_NOTES.md) for the full changelog.
 | Choose **Liquid Glass** or the flat **Mystify** layout. Customize glass quality, zoom, custom wallpapers/backgrounds, and colors. | Tune the 6- or 12-band equalizer with a live frequency spectrum, set smart crossfade up to 12 seconds, and save volume & EQ per audio output. | Customize Home sections, try **Quick discover** clip previews, follow new releases from your artists, and revisit forgotten favorites. |
 | [Create and share a theme](docs/themes.md) | [Pick a shuffle style](#choose-a-shuffle-style) | [Explore history & recaps](#listening-history-and-privacy) |
 
-Open **Settings → Appearance → New theme** to customize colors, fonts, spacing, and corners with a live preview, or drop a shared theme file directly onto the window. Both layouts support custom backgrounds, on Windows **Desktop behind the glass** turns the window into glass over your desktop, and **Automatic themes** lets you schedule day/night presets or follow Windows.
+**Settings → Appearance → Themes** has whole looks to pick from, such as Dynamic, Terminal and Vinyl. They also move and restyle parts of the app, some follow the cover or the time of day while you listen, and Liquid Glass and the Mystify layout both have some. In the Mystify layout you can write your own with CSS variables and JavaScript: **New theme** opens the file, and the app follows each time you save. **Change without code** has pickers for colors, fonts, spacing, and corners. To add a shared theme, drop its file onto the window. Both layouts support custom backgrounds, on Windows **Desktop behind the glass** turns the window into glass over your desktop, and **Automatic themes** lets you schedule day/night presets or follow Windows.
+
+In **Liquid Glass**, turn on **Settings → Appearance → Moving background** to let the blurred cover and the colors of the song drift slowly as music plays. Motion pauses when you pause playback, switch away from Mystify, or enable **Reduce motion** or **Energy saver**.
 
 <p align="center">
   <img src="docs/images/spotify.webp" alt="Album view in the flat Mystify layout">
@@ -92,12 +102,16 @@ These controls work when playing on this computer and are supported in both layo
 | **Check Friend Activity** | Open **Listening activity** from the bottom bar's `...` menu (or drag it onto a player bar button slot) to see what friends are playing and jump to their playlist, album, or artist. |
 | **Rearrange library & playlists** | Drag playlists/folders in the sidebar (**Custom order**) or drag tracks up/down inside your own playlists. |
 | **Find the playing song** | Press **Ctrl+J** or open the queue and select **Find song** to scroll straight to it and highlight its row. |
-| **Filter a long playlist** | Click the **Search in playlist** button or press **Ctrl+F** to filter the view. Starting a match preserves the full playlist in its current sort order. |
+| **Filter a long playlist** | Click the **Search in playlist** button or press **Ctrl+F** to filter the view. **Play** and **Shuffle** then use only the songs that match. To play the whole playlist from a match, turn off **Settings → Audio → Play only the songs found in a playlist**. |
 | **Scroll with middle mouse button or touch** | Click or hold the middle mouse button for smooth autoscroll, or swipe on a touchscreen for 1:1 scrolling with inertial coasting (long-press for context menus). |
 | **Queue songs, albums, or playlists** | Drag songs to the queue or choose **Add to queue** on any track, album, or playlist. Press **Q** to see queued count & duration, remove items, clear sections, or **Undo**. |
+| **Download several playlists** | Choose **Download for offline listening** in the menu of each playlist. They download one after another. **Settings → System → Downloads and storage** shows what is waiting and lets you cancel each one. |
+| **See which playlists have a song** | Click the heart of a liked song. Tick or untick your playlists, then choose **Done**. To unlike the song, untick **Liked Songs**. |
 | **Play one request** | Right-click a song and choose **Play once**. When it finishes, your previous song resumes where you left off. |
 | **Snooze a song** | Right-click it and choose **Snooze song** for 1, 7, or 30 days. Automatic playback skips it until you choose **Stop snoozing**. |
 | **Undo a mistake** | Press **Ctrl+Z** within 30 seconds of removing a song from a playlist or Liked Songs. |
+| **Find songs for a mood** | Open **Liked Songs** and pick a genre, a mood, or an activity above the list. **Play** and **Shuffle** then take only those songs. |
+| **Fix the timing of one song** | Lyrics too early or too late? Click the clock below them and move the lines, or type the seconds. Mystify remembers it for that song. |
 | **Search & copy lyrics** | Press **L** to view synced lyrics, use **Find in lyrics**, click any synced line to seek, copy full lyrics with one click, or right-click a line to copy it. |
 
 Hover over **Next** to preview the upcoming track or over the progress bar to scrub with a timestamp preview. Click the track duration on the right to toggle remaining time, scroll over the player bar to adjust volume, and click song titles or album art in **Details** to jump straight to the album or single.
@@ -134,7 +148,7 @@ Press **Ctrl+H** to browse your **Timeline** or open **Listening stats** — vie
 - Play gapless albums, local music files, and offline downloads with loudness normalization and Lossless support (requires a compatible Spotify Premium account).
 - Follow word-by-word synced lyrics where available, with romanization support for Japanese, Korean, and Chinese lyrics, plus one-click full or single-line copy.
 - Select **This computer** in **Spotify Connect** to control Mystify from your phone or other devices.
-- Move playback to **Google Cast** speakers, TVs and groups on the same network: open **Devices** and pick one. Mystify searches for them only while Devices is open. If Windows Firewall asks, allow Mystify on private networks. DLNA and UPnP speakers aren't supported.
+- Move playback to **Google Cast** speakers, TVs and groups on the same network: open **Devices** and pick one. Mystify searches for them only while Devices is open. Sonos, DLNA and UPnP speakers show up there too. If Windows Firewall asks, allow Mystify on private networks.
 - When a new version is published, a dismissible update button appears in the sidebar — Mystify never forces an automatic update. Open **Settings → System → About** anytime for full release notes and manual update checks.
 
 <p align="center">

@@ -176,6 +176,19 @@ pub(crate) struct Paint {
 }
 
 impl Paint {
+    pub fn trim_idle(&mut self) {
+        self.data.shapes.clear();
+        self.data.shapes.shrink_to_fit();
+        self.data.glasses.clear();
+        self.data.glasses.shrink_to_fit();
+        self.data.gshapes.clear();
+        self.data.gshapes.shrink_to_fit();
+        self.data.masks.clear();
+        self.data.masks.shrink_to_fit();
+        self.data.cmds.clear();
+        self.data.cmds.shrink_to_fit();
+    }
+
     pub fn begin(&mut self, ppp: f32) {
         self.ppp = ppp;
         for l in &mut self.layers {

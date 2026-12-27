@@ -48,12 +48,12 @@ pub struct Head<'a> {
     pub own: bool,
     pub rows: Rows<'a>,
 }
+fn count(n: u64, one: &str, many: &str) -> String {
+    tf(if n == 1 { one } else { many }, &[("count", &format_count(n))])
+}
+
 impl<'a> Head<'a> {
     fn of(p: &'a Page) -> Option<Self> {
-        let count = |n: u64, one: &str, many: &str| {
-            let count = format_count(n);
-            tf(if n == 1 { one } else { many }, &[("count", &count)])
-        };
         let long = |ms: u64| if ms < 60_000 { String::new() } else { format_duration_long(ms) };
         let (name, uri, tracks) = p.playback()?;
         let mut h = Head {
@@ -160,7 +160,7 @@ fn choice_widths(ui: &mut Ui, labels: &[&str]) -> Vec<f32> {
 fn columns(ui: &Ui) -> usize {
     (ui.available_width() / 310.).floor().clamp(2., 4.) as usize
 }
-fn is_liked(uri: &str) -> bool {
+pub fn is_liked(uri: &str) -> bool {
     uri == LIKED || uri == LIKED_SONGS_URI
 }
 /// The pointer is in the visible part of `a`, whichever widget there takes the press.
@@ -201,6 +201,7 @@ impl Desk {
             (Route::Settings, _) => self.settings(ui),
             (Route::Listening, _) => self.listening_page(ui),
             (Route::Discover, _) => self.discover_page(ui),
+            (Route::LikedBy(artist), _) => self.artist_liked_songs(ui, artist),
             (Route::Extensions(file), _) => self.extensions_page(ui, file),
             (Route::Home(id), _) => self.home(ui, route, id, p),
             (_, None) => self.pending(ui, route),
@@ -404,7 +405,9 @@ impl Desk {
         if let Page::List(l) = p {
             liked_list = l.uri == LIKED || l.uri == LIKED_SONGS_URI || self.route.uri() == LIKED;
             let sort = self.playlist_sort_for(&l.uri, liked_list);
-            order = Some(self.cached_list_order(&l.tracks, sort, &l.uri));
+            let full = self.cached_list_order(&l.tracks, sort, &l.uri);
+            let full = if liked_list { self.narrowed_likes(&l.tracks, full) } else { full };
+            order = Some(if self.extra.search_plays_all { full } else { self.list_matches(ui.ctx, &l.tracks, &full) });
         }
         let Some(h) = Head::of(p) else { return };
         ui.spacing = 0.;
@@ -430,7 +433,7 @@ impl Desk {
                 self.episodes(ui, s, tracks)
             }
             Page::Artist(a) => {
-                self.artist_liked_songs(ui, a);
+                self.artist_likes_card(ui, a);
                 if !h.rows.tracks.is_empty() {
                     section_title(ui, tr("Popular"));
                     self.some_rows(ui, h.rows, 5)
@@ -456,36 +459,19 @@ impl Desk {
             Page::Track(t) => self.song(ui, t, h.rows),
             Page::List(l) => {
                 let picked = self.playlist_sort_control(ui, &l.uri, liked_list);
-                let full = self.cached_list_order(&l.tracks, picked, &l.uri);
+                let mut full = self.cached_list_order(&l.tracks, picked, &l.uri);
                 self.mix_tools(ui, l, own);
-                if !css::spotify() {
+                if liked_list {
+                    ui.space(8.);
+                    self.mood_chips(ui, &l.tracks, &full);
+                    full = self.narrowed_likes(&l.tracks, full);
+                } else if !css::spotify() {
                     ui.space(8.)
                 }
-                let query = if self.v.playlist_find_open {
-                    self.v.playlist_find_query.trim().to_owned()
-                } else {
-                    String::new()
-                };
-                let filtering = !query.is_empty();
-                // Search only narrows the table. Keep every row in the playback context.
-                let list_order = if filtering {
-                    type Filter = (std::rc::Rc<Vec<usize>>, String, std::rc::Rc<Vec<usize>>);
-                    let id = ui.make_id("playlist-matches");
-                    if let Some((_, _, matches)) = ui.ctx.try_get::<Filter>(id)
-                        .filter(|(order, q, _)| std::rc::Rc::ptr_eq(order, &full) && q == &query)
-                    {
-                        matches
-                    } else {
-                        let matches = std::rc::Rc::new(full.iter().copied()
-                            .filter(|&i| track_matches_filter(&l.tracks[i], &query)).collect::<Vec<_>>());
-                        ui.ctx.set(id, (full.clone(), query, matches.clone()));
-                        matches
-                    }
-                } else {
-                    full.clone()
-                };
+                let filtering = self.list_query().is_some();
+                let list_order = self.list_matches(ui.ctx, &l.tracks, &full);
                 if self.v.playlist_find_open && !self.v.rendering_old {
-                    let total = l.tracks.len();
+                    let total = full.len();
                     if filtering {
                         self.v.playlist_find_matches = Some((list_order.len(), total));
                     } else {
@@ -504,7 +490,8 @@ impl Desk {
                     }
                 } else {
                     let art = h.rows.art && ui.available_width() >= TIGHT;
-                    self.rows_with_order(ui, Rows { art, order: Some(list_order.as_slice()), ..h.rows }, Some(full.as_slice()));
+                    let (name, uri) = self.likes_context(h.rows.name, h.rows.uri);
+                    self.rows_with_order(ui, Rows { name: &name, uri: &uri, art, order: Some(list_order.as_slice()), ..h.rows }, Some(full.as_slice()));
                 }
             }
             _ => {
@@ -537,6 +524,79 @@ impl Desk {
             }
         }
     }
+    /// The collection loads at startup, but changing language or a playlist cover clears it.
+    fn liked_page(&mut self) -> Option<Arc<Page>> {
+        let route = Route::item(LIKED);
+        self.ensure(&route);
+        self.pages.get(&route).cloned()
+    }
+
+    fn artist_likes_card(&mut self, ui: &mut Ui, artist: &ArtistPage) {
+        let Some(page) = self.liked_page() else { return };
+        let Some(likes) = self.v.collection_tools.artist_likes(&artist.uri, &page) else { return };
+        if likes.order.is_empty() {
+            return;
+        }
+        let title = tf("Liked Songs by {artist}", &[("artist", &artist.name)]);
+        let mut facts = count(likes.order.len() as u64, "{count} song", "{count} songs");
+        if likes.releases > 0 {
+            facts.push_str(" · ");
+            facts.push_str(&count(likes.releases as u64, "{count} release", "{count} releases"));
+        }
+        let area = row(ui, ENTRY);
+        let card = sub(area, 0., 0., area.width().min(440.), ENTRY);
+        let (r, hover) = hit_with(ui, "artist-likes", card, |n| {
+            n.label(&title).value(&facts);
+        });
+        ui.painter().fill(card, if css::spotify() { 6. } else { 12. }, tone(0.07 + 0.07 * hover));
+        let art = sub(card, 8., 8., 48., 48.);
+        self.cover(ui, art, &artist.art, true, Icon::User);
+        let badge = art.max - vec2(6., 6.);
+        ui.painter().fill(Rect::from_center_size(badge, Vec2::splat(20.)), Corner::Capsule, Color::black(0.85));
+        ui.painter().icon(badge, 14., Icon::Heart, if css::spotify() { accent_color() } else { PINK });
+        let w = card.width() - 106.;
+        text(ui, sub(card, 70., 10., w, 22.), &title, 15., Weight::Semibold, WHITE);
+        text(ui, sub(card, 70., 33., w, 19.), &facts, 13., Weight::Regular, MUTED);
+        ui.painter().icon(vec2(card.right() - 20., card.center().y), 18., Icon::ChevronRight, muted_color().lerp(text_color(), hover));
+        if r.clicked() {
+            self.go(Route::LikedBy(artist.uri.clone()));
+        }
+        ui.space(14.);
+    }
+
+    fn artist_liked_songs(&mut self, ui: &mut Ui, artist: &str) {
+        let Some(page) = self.liked_page() else { return self.pending(ui, &Route::item(LIKED)) };
+        let Page::List(list) = page.as_ref() else { return };
+        let Some(likes) = self.v.collection_tools.artist_likes(artist, &page) else { return };
+        ui.spacing = 0.;
+        if likes.order.is_empty() {
+            if state(ui, Icon::Heart, tr("No songs here yet"), "", Some((tr("Go to artist"), Icon::User))) {
+                self.go(Route::item(artist));
+            }
+            return;
+        }
+        let title = likes.title();
+        let uri = likes.context();
+        let side = if css::spotify() { 52. } else { 44. };
+        let bar = row(ui, side);
+        let on = self.audio.is_context_active(&uri);
+        if play(ui, "context", sub(bar, 0., 0., side, side), on && self.audio.is_playing(), on && self.audio.audio_loading) {
+            if on {
+                self.toggle();
+            } else {
+                self.start_collection(&title, &uri, &likes.tracks(list), None);
+            }
+        }
+        let x = side + 16.;
+        let size = if bar.width() < TIGHT { 20. } else { 26. };
+        self.head_title(ui, sub(bar, x, 0., bar.width() - x, side), &title, size, false);
+        ui.space(16.);
+        self.rows(ui, Rows {
+            name: &title, uri: &uri, tracks: &list.tracks, order: Some(&likes.order),
+            own: None, limit: usize::MAX, art: ui.available_width() >= TIGHT,
+        });
+    }
+
     fn playlist_sort_control(&mut self, ui: &mut Ui, uri: &str, liked: bool) -> PlaylistSortSetting {
         let current = self.playlist_sort_for(uri, liked);
         let choices: &[PlaylistSort] = if liked { &LIKED_SORTS } else { &PLAYLIST_SORTS };
@@ -692,12 +752,18 @@ impl Desk {
             p.icon(b.center(), 22., Icon::ArrowsOut, WHITE.fade(alpha));
         }
         if r.clicked() {
-            self.v.enlarged_art = Some(ArtworkPreview {
-                art: art.clone(), source: a, round, gallery, opened: ui.ctx.time, closing: None,
-            });
-            ui.ctx.set_focus(None);
-            ui.ctx.request_repaint();
+            self.open_artwork_preview(ui.ctx, a, art, round, gallery);
         }
+    }
+
+    /// Opens the interactive zoom/pan artwork preview modal from `source`.
+    pub fn open_artwork_preview(&mut self, ctx: &mut Context, source: Rect, art: &ImageSet, round: bool, gallery: bool) {
+        if art.sources.is_empty() {
+            return;
+        }
+        self.v.enlarged_art = Some(ArtworkPreview::new(art.clone(), source, round, gallery, ctx.time));
+        ctx.set_focus(None);
+        ctx.request_repaint();
     }
 
     pub fn artwork_view(&mut self, ctx: &mut Context) {
@@ -706,48 +772,236 @@ impl Desk {
         if !view.gallery && view.closing.is_none() && !self.v.expanded
             && self.route.uri().starts_with("spotify:album:") && self.audio.now_playing.is_some()
             && ctx.input.double_clicked && ctx.input.pointer.is_some_and(|p| view.source.contains(p))
+            && (view.zoom - 1.0).abs() < 0.01
         {
-            self.expand_player();
-            ctx.set_focus(None);
-            ctx.request_repaint();
-            return;
+            let side = artwork_lightbox_side(ctx.screen);
+            let dest = Rect::from_center_size(ctx.screen.center() - vec2(0., 16.), Vec2::splat(side))
+                .clamp_inside(ctx.screen.shrink2(vec2(42., 56.)));
+            if !ctx.input.pointer.is_some_and(|p| dest.contains(p)) {
+                self.expand_player();
+                ctx.set_focus(None);
+                ctx.request_repaint();
+                return;
+            }
         }
         let screen = ctx.screen;
         let now = ctx.time;
+        let reduce = ctx.theme.reduce_motion;
         let t = match view.closing {
             Some((start, from)) => from * (1. - stage::phase(now, start, 0.20)),
-            None if ctx.theme.reduce_motion => 1.,
+            None if reduce => 1.,
             None => stage::phase(now, view.opened, 0.28),
         };
-        if view.closing.is_some() && (ctx.theme.reduce_motion || t <= 0.001) {
+        if view.closing.is_some() && (reduce || t <= 0.001) {
             ctx.request_repaint();
             return;
         }
         if t < 1. || view.closing.is_some() {
             ctx.request_repaint();
         }
-        let src = view.source;
-        let side = if view.gallery {
-            screen.height() * 0.64
-        } else {
-            (src.width() * 2.55).min(screen.height() * 0.46).max(src.width() * 1.55)
-        }.min(screen.height() - 112.).min(screen.width() - 86.);
-        let dest = if view.gallery {
-            Rect::from_center_size(screen.center(), Vec2::splat(side))
-        } else {
-            rect(src.right() + src.width() * 0.32, src.top(), side, side)
-        }.clamp_inside(screen.shrink2(vec2(42., 56.)));
+        let side = artwork_lightbox_side(screen);
+        let dest = Rect::from_center_size(screen.center() - vec2(0., 16.), Vec2::splat(side))
+            .clamp_inside(screen.shrink2(vec2(42., 56.)));
         let layer = ctx.layer(Id::new("artwork-view"), Order::Popup);
         let mut ui = Ui::new(ctx, layer, Id::new("photo"), screen);
-        ui.painter().fill(screen, 0., Color::black(0.31 * t));
+        {
+            let mut p = ui.painter();
+            if !reduce && t > 0.01 {
+                p.blur(screen, 0., 14. * t);
+            }
+            p.fill(screen, 0., Color::black(0.62 * t));
+        }
+
+        // Smooth zoom and spring-back tilt before painting.
+        let old_zoom = view.zoom;
+        if reduce {
+            view.zoom = view.target_zoom;
+        } else if (view.zoom - view.target_zoom).abs() > 0.002 {
+            view.zoom += (view.target_zoom - view.zoom) * 0.26;
+            ui.ctx.request_repaint();
+        } else {
+            view.zoom = view.target_zoom;
+        }
+        if view.target_zoom <= 1.001 && !view.dragging {
+            if reduce || view.pan.length() < 0.35 {
+                view.pan = Vec2::ZERO;
+            } else {
+                view.pan = view.pan * 0.76;
+                ui.ctx.request_repaint();
+            }
+        } else if (view.zoom - old_zoom).abs() > 1e-4 {
+            view.pan = clamp_artwork_pan(view.pan, dest, view.zoom);
+        }
+        if !view.dragging {
+            if reduce || view.tilt.length() < 0.2 {
+                view.tilt = Vec2::ZERO;
+            } else {
+                view.tilt = view.tilt * 0.78;
+                ui.ctx.request_repaint();
+            }
+        }
+
         let area = self.preview_picture(&mut ui, &view, dest, t);
-        let dismiss = ui.interact(ui.make_id("dismiss"), screen, Sense::Click);
-        let button = Rect::from_center_size(area.max - vec2(0., area.height()), Vec2::splat(32.));
+        let bar_w = 176.;
+        let bar_h = 34.;
+        let bar = rect(
+            (area.center().x - bar_w * 0.5).clamp(screen.left() + 12., (screen.right() - bar_w - 12.).max(screen.left() + 12.)),
+            (area.bottom() + 14.).min(screen.bottom() - bar_h - 12.),
+            bar_w,
+            bar_h,
+        );
+        let button = Rect::from_center_size(vec2(area.right() - 18., area.top() + 18.), Vec2::splat(32.));
+
+        // Scroll-wheel zoom and keyboard shortcuts while open.
+        let set_zoom = |view: &mut ArtworkPreview, next_zoom: f32, focus: Vec2| {
+            let clamped = next_zoom.clamp(ARTWORK_MIN_ZOOM, ARTWORK_MAX_ZOOM);
+            if (clamped - view.target_zoom).abs() > 1e-4 {
+                view.pan = artwork_zoom_around(view.pan, area, view.target_zoom, clamped, focus);
+                view.target_zoom = clamped;
+                if clamped <= 1.001 {
+                    view.pan = Vec2::ZERO;
+                }
+                true
+            } else {
+                false
+            }
+        };
+
+        let mut close = false;
+        if view.closing.is_none() {
+            let scroll_y = ui.ctx.input.scroll.y;
+            if scroll_y != 0. {
+                let focus = ui.ctx.input.pointer.filter(|p| area.contains(*p)).unwrap_or(area.center());
+                let factor = (1.0 + scroll_y / 280.0).clamp(0.75, 1.35);
+                let next = view.target_zoom * factor;
+                if set_zoom(&mut view, next, focus) {
+                    ui.ctx.request_repaint();
+                }
+            }
+            if ui.ctx.input.take_key(Key::Char('+')) || ui.ctx.input.take_key(Key::Char('=')) {
+                let next = view.target_zoom + 0.35;
+                if set_zoom(&mut view, next, area.center()) {
+                    ui.ctx.request_repaint();
+                }
+            }
+            if ui.ctx.input.take_key(Key::Char('-')) {
+                let next = view.target_zoom - 0.35;
+                if set_zoom(&mut view, next, area.center()) {
+                    ui.ctx.request_repaint();
+                }
+            }
+            if ui.ctx.input.take_key(Key::Char('0')) {
+                view.target_zoom = 1.0;
+                view.pan = Vec2::ZERO;
+                ui.ctx.request_repaint();
+            }
+            if view.zoom > 1.01 {
+                let step = 48.;
+                let mut delta = Vec2::ZERO;
+                if ui.ctx.input.take_key(Key::Left) { delta.x += step; }
+                if ui.ctx.input.take_key(Key::Right) { delta.x -= step; }
+                if ui.ctx.input.take_key(Key::Up) { delta.y += step; }
+                if ui.ctx.input.take_key(Key::Down) { delta.y -= step; }
+                if delta != Vec2::ZERO {
+                    view.pan = clamp_artwork_pan(view.pan + delta, area, view.zoom);
+                    ui.ctx.request_repaint();
+                }
+            }
+        }
+
+        // Interactive drag/pan/inspect and double-click zoom on the artwork surface.
+        let art_r = ui.interact(ui.make_id("artwork-surface"), area, Sense::Drag);
+        if view.closing.is_none() {
+            if art_r.pressed {
+                view.dragging = true;
+                view.drag_moved = false;
+            }
+            if art_r.held {
+                view.dragging = true;
+                if art_r.delta.length() > 0.5 {
+                    view.drag_moved = true;
+                }
+                if view.zoom > 1.01 {
+                    view.pan = clamp_artwork_pan(view.pan + art_r.delta, area, view.zoom);
+                }
+                if !reduce {
+                    let pull = if view.zoom > 1.01 { 0.08 } else { 0.24 };
+                    view.tilt = vec2(
+                        (view.tilt.x + art_r.delta.x * pull).clamp(-18., 18.),
+                        (view.tilt.y + art_r.delta.y * pull).clamp(-18., 18.),
+                    );
+                }
+                ui.ctx.cursor = rust_glass::context::Cursor::Grab;
+                ui.ctx.request_repaint();
+            } else {
+                view.dragging = false;
+                if art_r.hovered && !button.contains(ui.ctx.pointer_or(Vec2::ZERO)) {
+                    ui.ctx.cursor = if view.zoom > 1.01 {
+                        rust_glass::context::Cursor::Grab
+                    } else {
+                        rust_glass::context::Cursor::Pointer
+                    };
+                }
+            }
+            if art_r.double_clicked && !button.contains(ui.ctx.pointer_or(Vec2::ZERO)) {
+                let focus = art_r.pointer.unwrap_or(area.center());
+                let next = if view.target_zoom > 1.15 { 1.0 } else { ARTWORK_DOUBLE_CLICK_ZOOM };
+                set_zoom(&mut view, next, focus);
+                ui.ctx.request_repaint();
+            }
+        }
+
+        // Floating zoom toolbar below the artwork.
         ui.opacity = t;
+        {
+            let mut p = ui.painter();
+            p.fill(bar, Corner::Capsule, Color::black(0.76));
+            p.stroke(bar, Corner::Capsule, 1., Color::white(0.16));
+        }
+        let can_out = view.target_zoom > ARTWORK_MIN_ZOOM + 0.01;
+        let can_in = view.target_zoom < ARTWORK_MAX_ZOOM - 0.01;
+        let out_rect = sub(bar, 4., 2., 34., bar_h - 4.);
+        let in_rect = sub(bar, bar_w - 38., 2., 34., bar_h - 4.);
+        let pct_rect = sub(bar, 40., 2., bar_w - 80., bar_h - 4.);
+        let prev_op = ui.opacity;
+        ui.opacity = prev_op * if can_out { 1. } else { 0.4 };
+        if icon(&mut ui, "artwork-zoom-out", out_rect, Icon::Minus, tr("Zoom out"), false) && can_out {
+            let next = view.target_zoom - 0.35;
+            set_zoom(&mut view, next, area.center());
+            ui.ctx.request_repaint();
+        }
+        ui.opacity = prev_op;
+        let pct_label = format!("{}%", (view.target_zoom * 100.).round() as i32);
+        let (pct_r, pct_h) = hit(&mut ui, "artwork-zoom-reset", pct_rect, tr("Reset zoom"));
+        if pct_h > 0.01 && can_out {
+            ui.painter().fill(pct_rect, Corner::Capsule, Color::white(0.12 * pct_h));
+        }
+        center(&mut ui, pct_rect, &pct_label, 12.5, Weight::Semibold, WHITE);
+        if pct_r.clicked() && can_out {
+            view.target_zoom = 1.0;
+            view.pan = Vec2::ZERO;
+            ui.ctx.request_repaint();
+        }
+        ui.opacity = prev_op * if can_in { 1. } else { 0.4 };
+        if icon(&mut ui, "artwork-zoom-in", in_rect, Icon::Plus, tr("Zoom in"), false) && can_in {
+            let next = view.target_zoom + 0.35;
+            set_zoom(&mut view, next, area.center());
+            ui.ctx.request_repaint();
+        }
+        ui.opacity = prev_op;
+
+        // Top-right close button on the artwork frame.
         ui.painter().fill(button, Corner::Capsule, Color::black(0.82));
-        let close = icon(&mut ui, "close", button, Icon::Close, tr("Close artwork"), false);
-        if view.closing.is_none() && (close || dismiss.clicked() || ui.ctx.input.take_key(Key::Escape) || ui.ctx.input.take_back()) {
+        if icon(&mut ui, "close", button, Icon::Close, tr("Close artwork"), false) {
+            close = true;
+        }
+
+        // Click outside artwork and zoom toolbar closes the preview.
+        let outside_click = ui.ctx.input.pressed
+            && ui.ctx.input.pointer.is_some_and(|p| !area.contains(p) && !bar.contains(p) && !button.contains(p));
+        if view.closing.is_none() && (close || outside_click || ui.ctx.input.take_key(Key::Escape) || ui.ctx.input.take_back()) {
             view.closing = Some((now, t));
+            view.dragging = false;
             ui.ctx.set_focus(None);
             ui.ctx.request_repaint();
         }
@@ -765,7 +1019,7 @@ impl Desk {
         self.hero_cover(ui, sub(a, 0., 0., z, z), h.art, h.round, if h.liked { Icon::Heart } else { Icon::Music });
         let b = Rect { min: vec2(a.left() + z + gap, a.top()), max: a.max };
         let w = b.width();
-        self.head_title(ui, sub(b, 0., 0., w, line), h.title, size, h.verified);
+        self.head_title(ui, sub(b, 0., 0., w, line), &css::cased(h.title), size, h.verified);
         let mut y = line;
         if !h.artists.is_empty() {
             let t = Track { artists: h.artists.to_vec(), ..Default::default() };
@@ -823,31 +1077,36 @@ impl Desk {
             }
         };
         let len = order.map_or(raw.len(), <[usize]>::len);
-        let on = self.audio.is_context_active(uri);
+        let (label, context) = self.likes_context(name, uri);
+        let (label, context) = order.and_then(|_| self.found_context(&label, &context)).unwrap_or((label, context));
+        let on = self.audio.is_context_active(&context);
         let (flat, z) = (css::spotify(), a.height());
         let mid = |x: f32, w: f32, h: f32| sub(a, x, (z - h) * 0.5, w, h);
         // Buttons without words, and the step from one to the next.
         let (side, step) = if flat { (48., 52.) } else { (40., 44.) };
         let mut x = 0.;
-        if len > 0 {
-            let pressed = if flat && self.mixes(uri) {
+        // A search may leave nothing to play. The buttons stay in their place.
+        if !raw.is_empty() {
+            let enabled = ui.enabled;
+            ui.enabled &= len > 0;
+            let pressed = if flat && self.mixes(&context) {
                 mixer::mix_play(ui, mid(0., z, z), on && self.audio.is_playing(), on && self.audio.audio_loading)
             } else {
                 play(ui, "context", mid(0., z, z), on && self.audio.is_playing(), on && self.audio.audio_loading)
             };
             if pressed {
-                if on { self.toggle() } else { self.start_collection(name, uri, &tracks(), None) }
+                if on { self.toggle() } else { self.start_collection(&label, &context, &tracks(), None) }
             }
             x = z + if flat { 20. } else { 14. };
             // Episodes have an order, and one song has nothing to shuffle.
-            if len > 1 && !uri.starts_with("spotify:show:") {
+            if raw.len() > 1 && !uri.starts_with("spotify:show:") {
                 if icon(ui, "random", mid(x - 4., side, side), Self::shuffle_style_icon(self.shuffle_mode()), tr("Shuffle"), on && self.audio.shuffle) {
                     if on {
                         self.toggle_shuffle_active()
-                    } else if flat && self.mixes(uri) {
+                    } else if flat && self.mixes(&context) {
                         self.request_mix_action(mixer::MixAction::ShuffleList(name.into(), uri.into(), tracks().into_owned(), ui.ctx.frame as usize % len), ui.ctx);
                     } else {
-                        self.start_collection(name, uri, &tracks(), Some(ui.ctx.frame as usize % len));
+                        self.start_collection(&label, &context, &tracks(), Some(ui.ctx.frame as usize % len));
                     }
                 }
                 x += if flat { step } else { 46. }
@@ -859,6 +1118,7 @@ impl Desk {
                 }
                 x += if flat { step } else { 44. };
             }
+            ui.enabled = enabled;
         }
         if let Some(kind) = h.saves {
             let saved = self.saved(uri);
@@ -907,95 +1167,6 @@ impl Desk {
             }
         }
     }
-    /// Shows a Spotify-style "Liked songs by {artist}" card on Artist pages when the listener
-    /// has liked tracks by this artist, expanding inline into a playable track list.
-    fn artist_liked_songs(&mut self, ui: &mut Ui, artist: &ArtistPage) {
-        let liked_route = Route::item(LIKED);
-        self.ensure(&liked_route);
-        let tracks: Vec<Track> = match self.pages.get(&liked_route).map(AsRef::as_ref) {
-            Some(Page::List(list)) => list
-                .tracks
-                .iter()
-                .filter(|t| {
-                    t.artists.iter().any(|ar| {
-                        (!artist.uri.is_empty() && ar.uri == artist.uri)
-                            || (ar.uri.is_empty()
-                                && !artist.name.is_empty()
-                                && ar.name.eq_ignore_ascii_case(&artist.name))
-                    })
-                })
-                .cloned()
-                .collect(),
-            _ => Vec::new(),
-        };
-        if tracks.is_empty() {
-            return;
-        }
-        let key = format!("artist-liked:{}", artist.uri);
-        let open = self.v.opened.contains(&key);
-        let count_str = format_count(tracks.len() as u64);
-        let subtitle = tf(
-            if tracks.len() == 1 { "{count} song" } else { "{count} songs" },
-            &[("count", &count_str)],
-        );
-        let title = format!("{} — {}", tr("Liked Songs"), artist.name);
-        let ctx_uri = format!("mystify:artist-liked:{}", artist.uri);
-        let b = row(ui, 64.);
-        let play_r = sub(b, b.width() - 80., (b.height() - 36.) * 0.5, 36., 36.);
-        let chev_c = vec2(b.right() - 22., b.center().y);
-        let (r, h) = hit(ui, ("artist-liked-card", &artist.uri), b, &title);
-        let flat = css::spotify();
-        ui.painter().fill(
-            b,
-            if flat { 8. } else { 14. },
-            Color::white(if open { 0.11 } else { 0.06 } + 0.06 * h),
-        );
-        let pic = sub(b, 8., 8., 48., 48.);
-        self.cover(ui, pic, &artist.art, true, Icon::User);
-        let badge = Rect::from_center_size(vec2(pic.right() - 6., pic.bottom() - 6.), vec2(20., 20.));
-        ui.painter().fill(badge, Corner::Capsule, accent_color());
-        ui.painter().icon(badge.center(), 11., Icon::Heart, Color::BLACK);
-        let tx = 68.;
-        let tw = (b.width() - tx - 92.).max(40.);
-        text(ui, sub(b, tx, 11., tw, 22.), &title, 15., Weight::Semibold, WHITE);
-        text(ui, sub(b, tx, 34., tw, 19.), &subtitle, 13., Weight::Regular, MUTED);
-        ui.painter().icon(
-            chev_c,
-            16.,
-            if open { Icon::ChevronDown } else { Icon::ChevronRight },
-            muted_color().lerp(WHITE, h),
-        );
-        let active = self.audio.is_context_active(&ctx_uri) && self.audio.is_playing();
-        let play_clicked = play(ui, ("artist-liked-play", &artist.uri), play_r, active, false);
-        if play_clicked {
-            if self.audio.is_context_active(&ctx_uri) {
-                self.toggle();
-            } else {
-                self.start(&title, &ctx_uri, &tracks, 0);
-            }
-        } else if r.clicked() && !r.pointer.is_some_and(|p| play_r.contains(p)) {
-            if !self.v.opened.remove(&key) {
-                self.v.opened.insert(key);
-            }
-        }
-        if open {
-            ui.space(8.);
-            let art = ui.available_width() >= TIGHT;
-            self.rows(
-                ui,
-                Rows {
-                    name: &title,
-                    uri: &ctx_uri,
-                    tracks: &tracks,
-                    order: None,
-                    own: None,
-                    limit: usize::MAX,
-                    art,
-                },
-            );
-        }
-        ui.space(18.);
-    }
     /// The first rows, and the rest in place when asked for.
     fn some_rows(&mut self, ui: &mut Ui, list: Rows, few: usize) {
         let (all, key) = (list.tracks.len(), format!("{:?}", self.route));
@@ -1033,11 +1204,11 @@ impl Desk {
             let (r, _) = hit(ui, ("episode", &e.uri), b, &e.name);
             let on = self.current(&e.uri);
             let h = ui.ctx.animate_bool(r.id.with("inside"), r.hovered || self.over(ui, b), Tuning::SNAP);
-            ui.painter().fill(b, 14., Color::white(0.075 * h).lerp(accent_color().fade(0.13), on as u8 as f32));
+            ui.painter().fill(b, 14., tone(0.075 * h).lerp(accent_color().fade(0.13), on as u8 as f32));
             self.highlight_song(ui, t, i, b);
             self.cover(ui, sub(b, 8., 7., 52., 52.), &e.art, false, Icon::Mic);
             let w = b.width() - 76. - 64.;
-            text(ui, sub(b, 76., 12., w, 22.), &e.name, 15., Weight::Semibold, if on { accent_color() } else { WHITE });
+            text(ui, sub(b, 76., 12., w, 22.), &e.name, 15., Weight::Semibold, if on { accent_color() } else { text_color() });
             text(ui, sub(b, 76., 35., w, 20.), &self.episode_facts(e), 13., Weight::Regular, MUTED);
             let old = ui.opacity;
             if !on {
@@ -1451,7 +1622,7 @@ impl Desk {
                 text(ui, a, label, 12.5, Weight::Regular, WHITE);
                 if h > 0.01 {
                     let ly = a.center().y + 12.5 * 0.52 + 1.;
-                    ui.painter().line(vec2(x, ly), vec2(x + tw, ly), 1.2, WHITE.fade(h));
+                    ui.painter().line(vec2(x, ly), vec2(x + tw, ly), 1.2, text_color().fade(h));
                 }
                 if r.clicked() {
                     open_people = Some(match kind {
@@ -1728,7 +1899,7 @@ impl Desk {
             let names = if css::spotify() { 36. } else if ui.available_width() - left - 24. > 640. { 26. } else { 0. };
             let tall = names + 4. * row_h - 2.;
             let a = row(ui, 40. + (names + n as f32 * row_h).max(tall));
-            text(ui, sub(a, 0., 0., left, 32.), tr("Best match"), section_size(), Weight::Bold, WHITE);
+            text(ui, sub(a, 0., 0., left, 32.), &css::cased(tr("Best match")), section_size(), Weight::Bold, WHITE);
             self.best(ui, sub(a, 0., 40., left, tall), c);
             ui.in_rect("songs", sub(a, left + 24., 0., a.width() - left - 24., a.height()), |ui| {
                 ui.spacing = 0.;
@@ -1779,7 +1950,7 @@ impl Desk {
         let z = if tall { b.height() - 96. } else { 96. };
         let art = sub(b, 16., 16., z, z);
         self.card(ui, "best", b, c, self.card_target(c), (art, c.round), |d, ui, r, h| {
-            ui.painter().fill(b, 20., Color::white(0.07 + 0.05 * h));
+            ui.painter().fill(b, 20., tone(0.07 + 0.05 * h));
             d.cover(ui, art, &c.art, c.round, fallback(c));
             let (x, y, w) = if tall { (16., z + 24., b.width() - 32. - 52. * h) } else { (132., 34., b.width() - 148. - 60. * h) };
             text(ui, sub(b, x, y, w, 30.), item_title(&c.uri, &c.title), 22., Weight::Bold, WHITE);
@@ -1821,7 +1992,7 @@ impl Desk {
         self.card(ui, key, b, c, menu, (art, c.round), |d, ui, r, h| {
             let (down, flat) = (press(ui, r), css::spotify());
             if flat {
-                ui.painter().fill(b.expand(12.), 6., Color::white(0.08 * h))
+                ui.painter().fill(b.expand(12.), 6., tone(0.08 * h))
             }
             let (size, weight, small) = if flat { (14.5, Weight::Regular, 12.5) } else { (14.5, Weight::Semibold, 13.) };
             d.cover(ui, art.shrink(down * 2.), &c.art, c.round, fallback(c));
@@ -1832,7 +2003,7 @@ impl Desk {
                 center(ui, badge, label, 11.5, Weight::Bold, Color::BLACK);
             }
             let on = d.audio.is_context_active(&c.uri);
-            text(ui, sub(b, 1., w + 7., w - 2., 21.), item_title(&c.uri, &c.title), size, weight, if on { accent_color() } else { WHITE });
+            text(ui, sub(b, 1., w + 7., w - 2., 21.), item_title(&c.uri, &c.title), size, weight, if on { accent_color() } else { text_color() });
             text(ui, sub(b, 1., w + 27., w - 2., 19.), &i18n::subtitle(&strip_html(&c.subtitle)), small, Weight::Regular, MUTED);
             let z = (w * 0.26).clamp(36., 48.);
             let shown = h.max(d.plays(c));
@@ -1848,7 +2019,7 @@ impl Desk {
         let art = if flat { sub(b, 0., 0., b.height(), b.height()) } else { sub(b, 4., 4., ENTRY - 8., ENTRY - 8.) };
         self.card(ui, ("entry", n, &c.uri), b, c, self.card_target(c), (art, false), |d, ui, r, h| {
             let terminal = css::terminal();
-            let back = if terminal { spotify::raised_color().lerp(spotify::hover_color(), h) } else { Color::white(if flat { 0.1 + 0.1 * h } else { 0.07 + 0.06 * h }) };
+            let back = if terminal { spotify::raised_color().lerp(spotify::hover_color(), h) } else { tone(if flat { 0.1 + 0.1 * h } else { 0.07 + 0.06 * h }) };
             ui.painter().fill(b, if terminal { 0. } else if flat { 4. } else { 10. }, back);
             // Square for artists too, so a grid of these keeps one left edge.
             d.cover(ui, art, &c.art, false, fallback(c));
@@ -1857,7 +2028,7 @@ impl Desk {
             let line = !flat || matches!(d.route, Route::Recents(_));
             let (x, y, weight) = (if terminal { b.height() + 11. } else if flat { 76. } else { 72. }, if !line { if terminal { b.height() * 0.5 - 11. } else { 21. } } else if terminal { 2. } else { 10. }, if flat { Weight::Bold } else { Weight::Semibold });
             let w = w + 72. - x;
-            text(ui, sub(b, x, y, w, 22.), item_title(&c.uri, &c.title), if flat { 12.5 } else { 15. }, weight, if on { accent_color() } else { WHITE });
+            text(ui, sub(b, x, y, w, 22.), item_title(&c.uri, &c.title), if flat { 12.5 } else { 15. }, weight, if on { accent_color() } else { text_color() });
             if line {
                 text(ui, sub(b, x, if terminal { 23. } else { 33. }, w, 19.), &i18n::subtitle(&strip_html(&c.subtitle)), if flat { 11.5 } else { 13. }, Weight::Regular, MUTED)
             }
@@ -1906,7 +2077,7 @@ impl Desk {
     fn cards_page(&mut self, ui: &mut Ui, p: &CardPage) {
         ui.spacing = 0.;
         let title = row(ui, 36.);
-        text(ui, title, tr(&p.title), section_size(), Weight::Bold, WHITE);
+        text(ui, title, &css::cased(tr(&p.title)), section_size(), Weight::Bold, WHITE);
         if !p.subtitle.is_empty() {
             let sub = row(ui, 22.);
             text(ui, sub, &p.subtitle, 12.5, Weight::Regular, MUTED);
@@ -2037,7 +2208,7 @@ impl Desk {
             return false;
         }
         let mut near = false;
-        text(ui, sub(head, 0., 0., head.width() - 96., 32.), tr(title), section_size(), Weight::Bold, WHITE);
+        text(ui, sub(head, 0., 0., head.width() - 96., 32.), &css::cased(tr(title)), section_size(), Weight::Bold, WHITE);
         if let Some(note) = subtitle {
             text(ui, sub(head, 0., 28., head.width() - 96., 20.), note, 11.5, Weight::Regular, MUTED);
         }
@@ -2045,7 +2216,7 @@ impl Desk {
         let all_w = ui.ctx.measure(all_label, 12.5, Weight::Semibold).x + 12.;
         let all_rect = sub(head, head.width() - all_w, if subtitle.is_some() { 12. } else { 4. }, all_w, 28.);
         let (all_hit, all_hover) = hit(ui, ("strip-all", title), all_rect, all_label);
-        text(ui, all_rect, all_label, 12.5, Weight::Semibold, MUTED.lerp(WHITE, all_hover));
+        text(ui, all_rect, all_label, 12.5, Weight::Semibold, MUTED.lerp(text_color(), all_hover));
         let mut open_all = false;
         if all_hit.clicked() {
             open_all = true;
@@ -2109,6 +2280,7 @@ impl Desk {
     pub fn over(&self, ui: &Ui, a: Rect) -> bool {
         let above = |p| {
             self.v.menu.is_some()
+                || self.v.save_menu.as_ref().is_some_and(|m| m.covers(p))
                 || [Self::sort_id(), Self::more_id()].iter().any(|id| ui.ctx.popup_open(*id))
                 || self.v.search_history_open
                 || self.v.floating.iter().any(|r| r.contains(p))
@@ -2121,20 +2293,22 @@ impl Desk {
             return;
         }
         let on = self.saved(&t.uri);
-        let (r, h) = hit(ui, key, a, if on { tr("Remove from Liked Songs") } else { tr("Add to Liked Songs") });
+        let menu = on && t.uri.starts_with("spotify:track:");
+        let label = if menu { tr("Add to playlist") } else if on { tr("Remove from Liked Songs") } else { tr("Add to Liked Songs") };
+        let (r, h) = hit(ui, key, a, label);
         if css::spotify() {
             let c = if on { accent_color() } else { muted_color().lerp(text_color(), h).fade(shown.max(h)) };
             ui.painter().icon(a.center(), 18., if on { Icon::CheckCircle } else { Icon::PlusCircle }, c);
             if r.clicked() {
-                self.like(ui.ctx, t)
+                self.press_heart(ui.ctx, t, a)
             }
             return;
         }
-        let c = if on { PINK.fade(0.86 + 0.14 * h) } else { muted_color().lerp(WHITE, h).fade(shown.max(h)) };
+        let c = if on { PINK.fade(0.86 + 0.14 * h) } else { muted_color().lerp(text_color(), h).fade(shown.max(h)) };
         let d = press(ui, &r);
-        ui.painter().icon(a.center(), 17. + h - d * 2., Icon::Heart, c);
+        ui.painter().icon(a.center(), 17. + h - d * 2., if on { Icon::Heart } else { Icon::HeartOutline }, c);
         if r.clicked() {
-            self.like(ui.ctx, t)
+            self.press_heart(ui.ctx, t, a)
         }
     }
     /// Artist names as links. Returns whether one of them took a right click.
@@ -2502,6 +2676,60 @@ fn the_flying_cover_lands_where_the_head_draws_it() {
     assert_eq!(Desk::hero_slot(wide, 0.).left(), 0.);
     assert_eq!(Desk::hero_slot(rect(0., 0., TIGHT - 1., 500.), 0.).width(), TIGHT_HEAD);
 }
+pub const ARTWORK_MIN_ZOOM: f32 = 1.0;
+pub const ARTWORK_MAX_ZOOM: f32 = 3.0;
+pub const ARTWORK_DOUBLE_CLICK_ZOOM: f32 = 2.0;
+
+pub fn artwork_lightbox_side(screen: Rect) -> f32 {
+    (screen.height() * 0.68)
+        .min(screen.width() - 96.)
+        .min(screen.height() - 136.)
+        .max(180.)
+}
+
+pub fn artwork_max_pan(frame: Rect, zoom: f32) -> Vec2 {
+    let extra = (zoom - 1.0).max(0.0) * 0.5;
+    vec2(frame.width() * extra, frame.height() * extra)
+}
+
+pub fn clamp_artwork_pan(pan: Vec2, frame: Rect, zoom: f32) -> Vec2 {
+    if zoom <= 1.0 {
+        return Vec2::ZERO;
+    }
+    let lim = artwork_max_pan(frame, zoom);
+    vec2(pan.x.clamp(-lim.x, lim.x), pan.y.clamp(-lim.y, lim.y))
+}
+
+pub fn artwork_zoom_around(pan: Vec2, frame: Rect, old_zoom: f32, new_zoom: f32, focus: Vec2) -> Vec2 {
+    let old_z = old_zoom.max(1.0);
+    let new_z = new_zoom.clamp(ARTWORK_MIN_ZOOM, ARTWORK_MAX_ZOOM);
+    if new_z <= 1.0 {
+        return Vec2::ZERO;
+    }
+    let rel = focus - frame.center();
+    let scale = new_z / old_z;
+    let next = (pan - rel) * scale + rel;
+    clamp_artwork_pan(next, frame, new_z)
+}
+
+pub fn artwork_uv(frame: Rect, aspect: f32, zoom: f32, pan: Vec2) -> Rect {
+    let aspect = aspect.max(0.01);
+    let ratio = (frame.width() / frame.height().max(1.0)).max(0.01);
+    let base_w = (ratio / aspect).min(1.0);
+    let base_h = (aspect / ratio).min(1.0);
+    let z = zoom.clamp(ARTWORK_MIN_ZOOM, ARTWORK_MAX_ZOOM);
+    let w = base_w / z;
+    let h = base_h / z;
+    let clamped = clamp_artwork_pan(pan, frame, z);
+    let dx = if frame.width() > 1.0 { -clamped.x / (frame.width() * z) * base_w } else { 0.0 };
+    let dy = if frame.height() > 1.0 { -clamped.y / (frame.height() * z) * base_h } else { 0.0 };
+    let min_x_lo = (1.0 - base_w) * 0.5;
+    let min_y_lo = (1.0 - base_h) * 0.5;
+    let min_x = (0.5 - w * 0.5 + dx).clamp(min_x_lo, min_x_lo + base_w - w);
+    let min_y = (0.5 - h * 0.5 + dy).clamp(min_y_lo, min_y_lo + base_h - h);
+    rect(min_x, min_y, w, h)
+}
+
 #[test]
 fn playlist_filter_matches_title_artist_album_and_multiword() {
     let t = Track {
@@ -2522,4 +2750,27 @@ fn playlist_filter_matches_title_artist_album_and_multiword() {
     assert!(track_matches_filter(&t, "chase rain"));
     assert!(track_matches_filter(&t, "beauty midnight"));
     assert!(!track_matches_filter(&t, "chase nonexistent"));
+}
+
+#[test]
+fn artwork_preview_zoom_and_pan_stay_within_bounds() {
+    let frame = rect(100., 100., 400., 400.);
+    // At 1x zoom, pan is always zero and UV covers the full square image.
+    assert_eq!(clamp_artwork_pan(vec2(50., -50.), frame, 1.0), Vec2::ZERO);
+    let uv1 = artwork_uv(frame, 1.0, 1.0, vec2(80., 80.));
+    assert!((uv1.min.x).abs() < 1e-5 && (uv1.width() - 1.0).abs() < 1e-5);
+
+    // At 2x zoom, pan clamps to +/- 200px (half frame width) and UV is half-sized.
+    assert_eq!(clamp_artwork_pan(vec2(500., -500.), frame, 2.0), vec2(200., -200.));
+    let uv_center = artwork_uv(frame, 1.0, 2.0, Vec2::ZERO);
+    assert!((uv_center.min.x - 0.25).abs() < 1e-5 && (uv_center.width() - 0.5).abs() < 1e-5);
+
+    // Panning right reveals the left edge of the image (min_x == 0), never going negative.
+    let uv_left = artwork_uv(frame, 1.0, 2.0, vec2(200., 0.));
+    assert!(uv_left.min.x.abs() < 1e-5 && (uv_left.max.x - 0.5).abs() < 1e-5);
+
+    // Zooming around an off-center point keeps it shifted in the expected direction and clamped.
+    let p = artwork_zoom_around(Vec2::ZERO, frame, 1.0, 2.0, vec2(400., 300.));
+    assert!((p.x + 100.).abs() < 1e-4 && p.y.abs() < 1e-4);
+    assert_eq!(artwork_zoom_around(p, frame, 2.0, 1.0, frame.center()), Vec2::ZERO);
 }

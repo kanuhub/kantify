@@ -164,7 +164,7 @@ impl Desk {
                 if let Some(folder) = pick.folder.clone() {
                     let b = row(ui, 34.);
                     let (r, h) = hit(ui, "pick-back", b, tr("Back"));
-                    ui.painter().fill(b, 11., Color::white(0.06 * h));
+                    ui.painter().fill(b, 11., tone(0.06 * h));
                     ui.painter().icon(
                         vec2(b.left() + 14., b.center().y),
                         16.,
@@ -192,7 +192,7 @@ impl Desk {
                 ui.painter().fill(
                     rect(line.left() + 8., line.center().y, line.width() - 16., 1.),
                     0.,
-                    Color::white(0.10),
+                    tone(0.10),
                 );
                 let list_h = ui.available_height().max(60.);
                 if let Some(err) = pick.error {
@@ -276,7 +276,7 @@ impl Desk {
                                 b,
                                 item_title(&item.uri, &item.name),
                             );
-                            ui.painter().fill(b, 11., Color::white(0.085 * h));
+                            ui.painter().fill(b, 11., tone(0.085 * h));
                             let is_folder = item.kind == LibraryKind::Folder;
                             let is_liked = item.kind == LibraryKind::LikedSongs;
                             let icon = if is_folder {
@@ -333,8 +333,8 @@ fn submenu_row(ui: &mut Ui, label: &str, icon: Option<Icon>, danger: bool) -> Su
     let item = b.shrink(down * 1.5);
     let color = if danger { PINK } else { MUTED.lerp(WHITE, h) };
     let mut p = ui.painter();
-    p.fill(item, 12., Color::white(0.105 * h));
-    p.stroke(item, 12., 1., Color::white(0.075 * h));
+    p.fill(item, 12., tone(0.105 * h));
+    p.stroke(item, 12., 1., tone(0.075 * h));
     if let Some(icon) = icon {
         p.icon(vec2(item.left() + 20., item.center().y), 18., icon, color);
     }
@@ -368,7 +368,7 @@ fn submenu_divider(ui: &mut Ui, label: &str, danger: bool) -> bool {
     ui.painter().fill(
         rect(sp.left() + 10., sp.center().y, sp.width() - 20., 1.),
         0.,
-        Color::white(0.09),
+        tone(0.09),
     );
     submenu_row(ui, label, None, danger).clicked
 }

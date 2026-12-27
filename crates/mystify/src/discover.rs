@@ -325,7 +325,7 @@ impl Desk {
         let line = row(ui, 4.);
         let bar = Rect::from_center_size(line.center(), vec2(size.max(200.).min(w), 4.));
         let done = if r.live { self.local.position_ms.saturating_sub(clip_start(song)) as f32 / CLIP_MS as f32 } else { 0. };
-        ui.painter().fill(bar, Corner::Capsule, Color::white(0.16));
+        ui.painter().fill(bar, Corner::Capsule, tone(0.16));
         let filled = bar.width() * done.clamp(0., 1.);
         if filled > 0. {
             ui.painter().fill(sub(bar, 0., 0., filled.max(4.), 4.), Corner::Capsule, accent_color());

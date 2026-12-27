@@ -2,6 +2,14 @@
 
 La versión más nueva va arriba. Su texto es la descripción del release.
 
+## v1.2.0
+
+### Adiciones
+- Vista ampliada de carátulas, con zoom hasta 300 % y arrastre.
+- Varias líneas de letra activas a la vez (duetos y voces superpuestas).
+- Ecualizador rápido y visualizador de audio en pantalla completa.
+- Galería de temas y demás novedades de Mystify 0.9.0 y 0.9.1.
+
 ## v1.1.0
 
 ### Cambios

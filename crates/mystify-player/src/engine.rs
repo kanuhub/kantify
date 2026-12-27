@@ -523,7 +523,7 @@ impl Engine {
     pub(crate) fn open_cached(&self, uri: &str) -> Option<(u32, StreamDecoder)> {
         let (format, file) = self.cache.open(uri)?;
         self.cache.touch(uri);
-        match cached_decoder(uri, file) {
+        match cached_decoder(uri, file, || self.cache.open(uri).map(|(_, f)| f)) {
             Ok(decoder) => {
                 Some((format, decoder))
             }
@@ -623,10 +623,19 @@ impl Engine {
                 if cached.is_none() && !mystify_core::local_files::is_local_uri(&uri) {
                     return;
                 }
+                let cache = self.cache.clone();
                 let (tx, rx) = mpsc::channel();
                 std::thread::spawn(move || {
                     let opened = match cached {
-                        Some((format, file)) => cached_decoder(&uri, file).map(|audio| (format, audio)),
+                        Some((format, file)) => {
+                            cached_decoder(&uri, file, || {
+                                cache
+                                    .open(&uri)
+                                    .or_else(|| cache.open(&known_relink(&uri)?))
+                                    .map(|(_, f)| f)
+                            })
+                            .map(|audio| (format, audio))
+                        }
                         None => mystify_core::local_files::path_for_uri(&uri)
                             .ok_or_else(|| "local file is not registered".to_string())
                             .and_then(|path| local_decoder(&uri, &path))

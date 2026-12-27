@@ -13,6 +13,26 @@ pub struct Stage {
     requested: i8,
     /// Live cover-column width while dragging the fullscreen lyrics divider.
     pull: f32,
+    /// Whether the quick Equalizer popover is open in Full-Screen Mode.
+    pub eq_open: bool,
+    /// Anchor rect of the Equalizer button in `deck()`.
+    pub eq_btn: Rect,
+    /// Live FFT spectrum reader for the optional Full-Screen ambient visualizer.
+    pub vis_spectrum: Option<mystify_player::Spectrum>,
+    /// Smoothed frequency levels for the Full-Screen ambient visualizer.
+    pub vis_levels: Vec<f32>,
+    /// Last frame timestamp when `vis_levels` was sampled.
+    pub vis_sampled: f64,
+}
+
+/// Computes the anchored rect for the compact Full-Screen Equalizer popover.
+fn stage_eq_popup_rect(screen: Rect, anchor: Rect) -> Rect {
+    let bounds = screen.shrink(12.);
+    let pw = 424.0_f32.min(bounds.width().max(260.));
+    let ph = 330.0_f32.min(bounds.height().max(240.));
+    let px = (anchor.center().x - pw * 0.5).clamp(bounds.left(), (bounds.right() - pw).max(bounds.left()));
+    let py = (anchor.top() - ph - 10.).clamp(bounds.top(), (bounds.bottom() - ph).max(bounds.top()));
+    rect(px, py, pw, ph)
 }
 
 /// Computes `(col_width, min_col, max_col)` for the cover/deck column beside lyrics in stage mode.
@@ -209,7 +229,7 @@ impl Desk {
                         name,
                         14.,
                         Weight::Semibold,
-                        if on { accent_color() } else { WHITE },
+                        if on { accent_color() } else { text_color() },
                     );
                     if on {
                         ui.painter().icon(
@@ -424,7 +444,7 @@ impl Desk {
                             let base_icon = if dev.is_offline {
                                 FAINT
                             } else {
-                                muted_color().lerp(WHITE, hv)
+                                muted_color().lerp(text_color(), hv)
                             };
                             ui.painter().icon(
                                 vec2(b.left() + 33., b.center().y),
@@ -438,7 +458,7 @@ impl Desk {
                                 &dev.name,
                                 15.5,
                                 Weight::Semibold,
-                                (if dev.is_offline { MUTED } else { WHITE }).lerp(accent_color(), sel),
+                                (if dev.is_offline { MUTED } else { text_color() }).lerp(accent_color(), sel),
                             );
                             text(
                                 ui,
@@ -468,7 +488,7 @@ impl Desk {
                                         vec2(b.right() - 22., b.center().y),
                                         16.,
                                         Icon::ChevronRight,
-                                        muted_color().lerp(WHITE, hv),
+                                        muted_color().lerp(text_color(), hv),
                                     );
                                 }
                                 ui.opacity = old;
@@ -501,7 +521,7 @@ impl Desk {
             footer_h,
         );
         let (r, h) = hit(ui, "connect-help", f, tr("Don't see your device?"));
-        let c = muted_color().lerp(WHITE, h);
+        let c = muted_color().lerp(text_color(), h);
         text(
             ui,
             sub(f, 4., 0., f.width() - 34., footer_h),
@@ -533,19 +553,30 @@ impl Desk {
     /// The big player: cover with its title and controls right beside it. Mode 1 adds the lyrics
     /// (and centers & enlarges the cover automatically when the current track has no lyrics).
     pub fn stage(&mut self, ctx: &mut Context, area: Rect, t: f32) {
+        if !self.v.expanded {
+            self.v.stage.eq_open = false;
+        }
         let playing = self.audio.now_playing.clone();
         let words = self.v.stage.mode == 1
             && playing.as_ref().is_some_and(|track| self.stage_has_lyrics(track));
+        let vis_tint = playing
+            .as_ref()
+            .and_then(|song| song.color.or_else(|| self.art.color(&song.art)))
+            .map(Color::hex)
+            .unwrap_or_else(accent_color);
         region(ctx, "stage", area.translate(vec2(0., 12. * (1. - t))), |ui| {
             ui.opacity = t;
             let a = ui.available();
+            self.stage_visualizer(ui, a, vis_tint);
             if icon(ui, "down", sub(a, 0., 0., 40., 40.), Icon::ChevronDown, tr("Close player"), false) {
                 self.v.expanded = false;
-                self.v.fullscreen = false
+                self.v.fullscreen = false;
+                self.v.stage.eq_open = false;
             }
             let (label, uri) = (self.audio.context_label.clone(), self.audio.context_uri.clone());
             if !label.is_empty() && link_text_ex(ui, "from", sub(a, 48., 0., a.width() - 96., 40.), &self.source_line(), 14., Weight::Medium, MUTED).0 && !uri.is_empty() {
                 self.v.expanded = false;
+                self.v.stage.eq_open = false;
                 self.open(ui.ctx, &uri)
             }
             let b = Rect { min: a.min + vec2(0., 52.), max: a.max - vec2(0., 12.) };
@@ -639,6 +670,33 @@ impl Desk {
                 self.deck(ui, sub(b, x + z + gap, (h - DECK) * 0.5 - 16., deck, DECK))
             }
         });
+        if self.v.stage.eq_open && self.v.expanded && t > 0.5 {
+            self.stage_eq_popup(ctx);
+        }
+    }
+
+    /// Compact Equalizer + live spectrum popover anchored above the stage EQ button.
+    fn stage_eq_popup(&mut self, ctx: &mut Context) {
+        let anchor = self.v.stage.eq_btn;
+        let popup_rect = stage_eq_popup_rect(ctx.screen, anchor);
+        let had_popup = ctx.any_popup_open();
+        Panel::new("stage-eq-popup", popup_rect)
+            .order(Order::Popup)
+            .padding(14.)
+            .corner(20.)
+            .show(ctx, |ui| {
+                self.stage_equalizer(ui);
+            });
+        let has_popup = ctx.any_popup_open();
+        if !had_popup
+            && !has_popup
+            && ctx.input.pressed
+            && ctx.input.pointer.is_some_and(|p| !popup_rect.contains(p) && !anchor.contains(p))
+        {
+            self.v.stage.eq_open = false;
+            ctx.set_focus(None);
+            ctx.request_repaint();
+        }
     }
     /// The Canvas of the current track when it has one and it is wanted, otherwise its cover.
     pub fn now_art(&mut self, ui: &mut Ui, a: Rect) {
@@ -651,11 +709,38 @@ impl Desk {
             self.now_cover(ui, a)
         }
     }
-    /// The artwork of the big player: a press plays or pauses.
+    /// The artwork of the big player: a press plays or pauses, and a hover corner button opens the zoomable cover preview.
     fn stage_art(&mut self, ui: &mut Ui, a: Rect) {
         self.now_art(ui, a);
+        let song_art = self
+            .audio
+            .now_playing
+            .as_ref()
+            .filter(|t| t.narration.is_none() && !t.art.sources.is_empty())
+            .filter(|t| !(self.extra.canvas && !self.movie.frames.is_empty() && t.uri == self.movie.uri))
+            .map(|t| t.art.clone());
+        let zoom_rect = sub(a, (a.width() - 46.).max(4.), 10., 36., 36.);
+        let over_zoom = song_art.is_some() && ui.ctx.input.pointer.is_some_and(|p| zoom_rect.contains(p));
         let r = hit(ui, "art", a, if self.audio.is_playing() { tr("Pause") } else { tr("Play") }).0;
-        if r.clicked() {
+        let mut opened = false;
+        if let Some(art) = song_art {
+            let show = ui
+                .ctx
+                .animate_bool(ui.make_id("stage-art-zoom-vis"), r.hovered || over_zoom, Tuning::SNAP)
+                .clamp(0., 1.);
+            if show > 0.01 {
+                let prev = ui.opacity;
+                ui.opacity = prev * show;
+                ui.painter().fill(zoom_rect, Corner::Capsule, Color::black(0.64));
+                ui.painter().stroke(zoom_rect, Corner::Capsule, 1., Color::white(0.18));
+                if icon(ui, "stage-enlarge-artwork", zoom_rect, Icon::ArrowsOut, tr("Enlarge artwork"), false) {
+                    self.open_artwork_preview(ui.ctx, a, &art, false, false);
+                    opened = true;
+                }
+                ui.opacity = prev;
+            }
+        }
+        if !opened && !over_zoom && r.clicked() {
             self.toggle()
         } else if r.secondary_clicked {
             self.song_menu(ui.ctx)
@@ -678,12 +763,12 @@ impl Desk {
         let title_rect = rect(title_pos.x, title_pos.y, l.size.x.min(w - 48.), l.size.y);
         if let Some(t) = &song {
             let (r, h) = hit(ui, "stage-title", title_rect, name);
-            ui.painter().text(title_pos, &l, WHITE.lerp(accent_color(), h));
+            ui.painter().text(title_pos, &l, text_color().lerp(accent_color(), h));
             if r.clicked() {
                 self.open_song_release(t);
             }
         } else {
-            ui.painter().text(title_pos, &l, WHITE);
+            ui.painter().text(title_pos, &l, text_color());
         }
         let low = sub(a, 0., 76., w, 24.);
         if let Some(t) = &song {
@@ -718,15 +803,30 @@ impl Desk {
         }
         self.transport(ui, vec2(a.center().x, a.top() + 176.), if w < 300. { 0.9 } else { 1.1 });
         let y = 220.;
-        self.volume(ui, sub(a, -6., y + 1., (w - 128.).min(170.), 34.));
+        let step = if w < 300. { 32. } else { 36. };
+        let vol_w = (w - step * 4. - 16.).clamp(64., 170.);
+        self.volume(ui, sub(a, -6., y + 1., vol_w, 34.));
+        let eq_btn = sub(a, w - step * 4., y, step, 36.);
+        self.v.stage.eq_btn = eq_btn;
+        if icon(
+            ui,
+            "stage-eq",
+            eq_btn,
+            Icon::Sliders,
+            tr("Equalizer"),
+            self.v.stage.eq_open || self.extra.eq_enabled,
+        ) {
+            self.v.stage.eq_open ^= true;
+            ui.ctx.request_repaint();
+        }
         let words = self.v.stage.mode == 1;
-        if icon(ui, "stage-words", sub(a, w - 108., y, 36., 36.), Icon::Lyrics, tr("Lyrics"), words) {
+        if icon(ui, "stage-words", sub(a, w - step * 3., y, step, 36.), Icon::Lyrics, tr("Lyrics"), words) {
             self.show_mode(if words { 0 } else { 1 })
         }
-        if icon(ui, "stage-next", sub(a, w - 72., y, 36., 36.), Icon::MusicQueue, tr("Queue"), self.v.pane == Pane::Queue) {
+        if icon(ui, "stage-next", sub(a, w - step * 2., y, step, 36.), Icon::MusicQueue, tr("Queue"), self.v.pane == Pane::Queue) {
             self.flip(Pane::Queue)
         }
-        self.more_button(ui, sub(a, w - 36., y, 36., 36.))
+        self.more_button(ui, sub(a, w - step, y, step, 36.))
     }
     /// Everything about the current song: its cover, the people behind it, what comes next.
     pub fn details(&mut self, ui: &mut Ui) {
@@ -743,12 +843,36 @@ impl Desk {
             let w = ui.available_width();
             let a = row(ui, w);
             self.now_art(ui, a);
+            let can_zoom = song.narration.is_none()
+                && !song.art.sources.is_empty()
+                && !(self.extra.canvas && !self.movie.frames.is_empty() && song.uri == self.movie.uri);
+            let zoom_rect = sub(a, (a.width() - 42.).max(4.), 8., 34., 34.);
+            let over_zoom = can_zoom && ui.ctx.input.pointer.is_some_and(|p| zoom_rect.contains(p));
             let cover_tip = song
                 .album
                 .as_ref()
                 .filter(|al| al.uri.starts_with("spotify:album:"))
                 .map_or_else(|| tr("Expand player"), |_| tr("Go to album"));
-            if hit(ui, "show", a, cover_tip).0.clicked() && !self.open_song_album(&song) {
+            let r = hit(ui, "show", a, cover_tip).0;
+            let mut zoomed = false;
+            if can_zoom {
+                let show = ui
+                    .ctx
+                    .animate_bool(ui.make_id("details-art-zoom-vis"), r.hovered || over_zoom, Tuning::SNAP)
+                    .clamp(0., 1.);
+                if show > 0.01 {
+                    let prev = ui.opacity;
+                    ui.opacity = prev * show;
+                    ui.painter().fill(zoom_rect, Corner::Capsule, Color::black(0.64));
+                    ui.painter().stroke(zoom_rect, Corner::Capsule, 1., Color::white(0.18));
+                    if icon(ui, "details-enlarge-artwork", zoom_rect, Icon::ArrowsOut, tr("Enlarge artwork"), false) {
+                        self.open_artwork_preview(ui.ctx, a, &song.art, false, false);
+                        zoomed = true;
+                    }
+                    ui.opacity = prev;
+                }
+            }
+            if !zoomed && !over_zoom && r.clicked() && !self.open_song_album(&song) {
                 self.expand_player()
             }
             ui.space(16.);
@@ -757,7 +881,7 @@ impl Desk {
             let a = row(ui, l.size.y);
             let title_rect = rect(a.left(), a.top(), l.size.x.min(w - 40.), a.height());
             let (title_r, title_h) = hit(ui, "glass-detail-title", title_rect, title);
-            ui.painter().text(a.min, &l, WHITE.lerp(accent_color(), title_h));
+            ui.painter().text(a.min, &l, text_color().lerp(accent_color(), title_h));
             if title_r.clicked() {
                 self.open_song_release(&song);
             }
@@ -884,5 +1008,19 @@ mod tests {
 
         let (clamped_min, _, _) = stage_column_width(1800., 48., 0.05);
         assert_eq!(clamped_min, min_col);
+    }
+
+    #[test]
+    fn stage_eq_popup_stays_inside_screen_bounds() {
+        let screen = rect(0., 0., 1280., 720.);
+        let anchor = rect(900., 620., 36., 36.);
+        let pop = stage_eq_popup_rect(screen, anchor);
+        assert!(pop.left() >= 12. && pop.right() <= screen.right() - 12.);
+        assert!(pop.top() >= 12. && pop.bottom() <= anchor.top());
+
+        // Tight corner anchor still stays clamped inside viewport margins.
+        let corner_pop = stage_eq_popup_rect(rect(0., 0., 760., 540.), rect(720., 500., 36., 36.));
+        assert!(corner_pop.left() >= 12. && corner_pop.right() <= 748.);
+        assert!(corner_pop.top() >= 12. && corner_pop.bottom() <= 528.);
     }
 }

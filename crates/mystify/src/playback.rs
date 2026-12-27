@@ -144,6 +144,7 @@ impl Movie {
             ctx.remove_image(id)
         }
         self.frames.clear();
+        self.frames.shrink_to_fit();
         self.last = 0;
         self.video_retry_at = 0.;
         self.video_failures = 0;
@@ -186,6 +187,7 @@ impl Movie {
     }
     pub fn video_failed(&mut self, now: f64) {
         self.frames.clear();
+        self.frames.shrink_to_fit();
         self.last = 0;
         self.video_failures = self.video_failures.saturating_add(1);
         if self.video_failures >= 3 {
@@ -350,8 +352,8 @@ impl Desk {
                     .tracking()
                     .scale(0.52)
                     .width(b.width())
-                    .tint(WHITE)
-                    .track_color(Color::white(0.18)),
+                    .tint(text_color())
+                    .track_color(tone(0.18)),
             )
         });
         ui.ctx.access_label(r.id, tr("Seek"));
@@ -504,8 +506,8 @@ impl Desk {
                         Slider::new(&mut v, 0.0..=1.0)
                             .scale(0.59)
                             .width(b.width())
-                            .tint(WHITE)
-                            .track_color(Color::white(0.18)),
+                            .tint(text_color())
+                            .track_color(tone(0.18)),
                     )
                 });
                 ui.ctx.access_label(r.id, tr("Volume"));
@@ -554,6 +556,9 @@ impl Desk {
         let Some(t) = self.audio.now_playing.clone() else {
             return self.cover(ui, a, &ImageSet::default(), false, Icon::Heart);
         };
+        if css::active().parts.get(css::Part::PlayerCover) == 1 && t.narration.is_none() {
+            return self.record(ui, a, &t);
+        }
         let x = self.track_change(ui);
         let old = self.v.bar_old.clone().filter(|_| x < 0.5);
         if x >= 1. {
@@ -564,6 +569,29 @@ impl Desk {
         let mid = a.center() + vec2(side * a.width() * 0.10 * angle.sin(), 0.);
         let b = Rect::from_center_size(mid, vec2(a.width() * angle.cos().max(0.03), a.height() * (1. - 0.05 * angle.sin())));
         self.cover_squashed(ui, b, &old.unwrap_or(t).art, false, Icon::Music, 1., angle.sin() * 0.4)
+    }
+    /// The cover as the label of a record, which turns while the song plays.
+    fn record(&mut self, ui: &mut Ui, a: Rect, t: &Track) {
+        let id = Id::new("record");
+        let (mut angle, last): (f32, f64) = ui.ctx.get(id);
+        if self.audio.is_playing() && ui.ctx.input.focused && !ui.ctx.theme.reduce_motion && ui.ctx.quality != Quality::Low {
+            // 33⅓ turns a minute.
+            angle = (angle + (ui.ctx.time - last).clamp(0., 0.1) as f32 * 3.49) % std::f32::consts::TAU;
+            ui.ctx.request_repaint_after(Duration::from_millis(33));
+        }
+        let now = ui.ctx.time;
+        ui.ctx.set(id, (angle, now));
+        let (mid, r) = (a.center(), a.width() * 0.5);
+        let ring = |k: f32| Rect::from_center_size(mid, Vec2::splat(r * 2. * k));
+        ui.painter().fill(a, Corner::Capsule, Color::hex(0x0b0b0c));
+        for k in [0.94, 0.86, 0.78, 0.7] {
+            ui.painter().stroke(ring(k), Corner::Capsule, 1., Color::white(0.07));
+        }
+        for turn in [0., std::f32::consts::PI] {
+            ui.painter().arc(mid, r * 0.92, r * 0.26, angle + turn, 0.55, Color::white(0.), Color::white(0.16));
+        }
+        self.cover(ui, ring(0.6), &t.art, true, Icon::Music);
+        ui.painter().fill(ring(0.09), Corner::Capsule, Color::hex(0x0b0b0c));
     }
     /// Title over artists for the current track. Without one it offers Liked Songs.
     pub fn track_line(&mut self, ui: &mut Ui, a: Rect, size: f32) {
@@ -597,6 +625,12 @@ impl Desk {
             && self.audio.now_playing.as_ref().is_some_and(|n| n.uri == t.uri))
         .then(|| player_quality_line(self.audio.stream_format, &self.audio.format_label))
         .flatten();
+        let album = t.album.as_ref().map(|a| a.name.as_str()).filter(|a| !a.is_empty() && css::active().parts.get(css::Part::PlayerAlbum) == 1);
+        let format_line = match (album, format_line) {
+            (Some(album), Some(quality)) => Some(format!("{album} · {quality}")),
+            (Some(album), None) => Some(album.to_owned()),
+            (None, quality) => quality,
+        };
         let three = format_line.is_some() && a.height() >= size * 3.05;
         fn name(t: &Track) -> &str {
             if t.title.is_empty() {
@@ -691,7 +725,7 @@ impl Desk {
         }
         self.v.right_targets.push((a, Menu::track(t.clone(), None)));
         let (r, h) = hit(ui, "title", top, name(&t));
-        text(ui, top, name(&t), size, Weight::Semibold, WHITE.lerp(accent_color(), h));
+        text(ui, top, name(&t), size, Weight::Semibold, text_color().lerp(accent_color(), h));
         if r.clicked() && !self.open_song_release(&t) {
             self.expand_player()
         }
@@ -876,6 +910,7 @@ impl Desk {
             BarTool::Full if self.v.fullscreen => (Icon::ArrowsOut, "Leave full screen"),
             BarTool::Shuffle => (Self::shuffle_style_icon(self.shuffle_mode()), "Shuffle"),
             BarTool::Repeat if self.audio.repeat == RepeatMode::Track => (Icon::RepeatOne, "Repeat this song"),
+            BarTool::Like if !self.tool_active(tool) => (Icon::HeartOutline, "Liked"),
             _ => {
                 let (glyph, name, _) = tool.info();
                 (glyph, name)
@@ -910,7 +945,8 @@ impl Desk {
                 BarTool::Repeat => self.cycle_repeat_active(),
                 BarTool::Like => {
                     if let Some(t) = self.audio.clone().now_playing.as_ref() {
-                        self.like(ctx, t);
+                        let button = Rect::from_center_size(ctx.pointer_or(ctx.screen.center()), Vec2::splat(34.));
+                        self.press_heart(ctx, t, button);
                     }
                 }
                 BarTool::Song => self.song_menu(ctx),
@@ -1255,7 +1291,7 @@ impl Desk {
                 }
                 return;
             }
-            ui.painter().fill(b, 12., Color::white(0.085 * h));
+            ui.painter().fill(b, 12., tone(0.085 * h));
             self.cover(ui, sub(b, 4., 5., 38., 38.), &t.art, false, Icon::Music);
             text(
                 ui,

@@ -156,7 +156,8 @@ impl Loader {
     pub(crate) fn new(api: ApiClient, cache: AudioCache) -> std::io::Result<Self> {
         Ok(Self {
             rt: tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
+                .worker_threads(1)
+                .max_blocking_threads(4)
                 .enable_all()
                 .build()?,
             sp: SpClient::new(api.clone()),

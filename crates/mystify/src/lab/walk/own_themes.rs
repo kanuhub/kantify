@@ -3,7 +3,7 @@ use super::*;
 
 const NEON: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/examples/neon-night.css");
 
-async fn seconds(w: &mut Walk, n: f32) {
+pub(super) async fn seconds(w: &mut Walk, n: f32) {
     let start = Instant::now();
     while start.elapsed().as_secs_f32() < n {
         w.frames(1);
@@ -20,15 +20,25 @@ fn own(w: &mut Walk) -> String {
 #[ignore = "needs MYSTIFY_FIXTURE and a GPU"]
 async fn a_theme_is_made_changed_and_added() {
     let mut w = Walk::playing(NORMAL).await;
+    w.app.0.set_skin(&mut w.host.ctx, Skin::Spotify);
     let usual = w.desk().look;
     w.go(Route::Settings).await;
     w.click("Appearance");
+    w.wait().await;
+    w.click("Themes");
     w.wait().await;
     w.scroll_to("New theme", 300.).await;
     w.save("settings");
     w.click("New theme");
     w.wait().await;
     assert!(own(&mut w).contains("@name My theme"));
+    assert!(own(&mut w).contains("Player.addEventListener(\"colorchange\""), "it has a script to start from");
+    w.scroll_to("Theme name", 200.).await;
+    w.save("editor");
+    w.click("Change without code");
+    w.wait().await;
+    w.click("Colors");
+    w.wait().await;
     w.scroll_to("Theme name", 60.).await;
     w.save("editor-colors");
     w.click("Colors");
@@ -70,7 +80,7 @@ async fn a_theme_is_made_changed_and_added() {
     let file = themes::folder().join("neon-night.css");
     let source = std::fs::read_to_string(&file).unwrap();
     std::fs::write(&file, source.replace("  --font", "  --wallpaper: url(\"sky.png\");\n  --wallpaper-dim: 20%;\n  --font")).unwrap();
-    for skin in [Skin::Spotify, Skin::Glass] {
+    for skin in [Skin::Glass, Skin::Spotify] {
         w.app.0.set_skin(&mut w.host.ctx, skin);
         w.go(Route::home()).await;
         seconds(&mut w, 1.5).await;

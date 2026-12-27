@@ -7,13 +7,17 @@ use windows::{
     core::{w, Result},
     Win32::{
         Foundation::{HWND, WPARAM},
+        Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST},
         System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER},
         UI::{
             Shell::{
                 ITaskbarList3, TaskbarList, THBF_ENABLED, THBF_HIDDEN, THBN_CLICKED, THB_FLAGS,
                 THB_ICON, THB_TOOLTIP, THUMBBUTTON,
             },
-            WindowsAndMessaging::{CreateIcon, DestroyIcon, RegisterWindowMessageW, HICON},
+            WindowsAndMessaging::{
+                CreateIcon, DestroyIcon, GetForegroundWindow, IsIconic, IsWindowVisible,
+                RegisterWindowMessageW, HICON,
+            },
         },
     },
 };
@@ -26,6 +30,8 @@ thread_local! {
     static READY: Cell<Option<HWND>> = const { Cell::new(None) };
     // None until a player session is available, and again after sign-out.
     static PLAYING: Cell<Option<bool>> = const { Cell::new(None) };
+    static LAST_MONITOR: Cell<isize> = const { Cell::new(0) };
+    static IN_SIZE_MOVE: Cell<bool> = const { Cell::new(false) };
 }
 
 pub fn register() -> u32 {
@@ -132,6 +138,64 @@ fn publish(window: HWND, add: bool) -> Result<()> {
 pub fn created(window: HWND) {
     // Explorer may recreate the taskbar button when the window returns from the tray.
     READY.set(Some(window));
+    let mon = unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) }.0 as isize;
+    LAST_MONITOR.set(mon);
+    let _ = publish(window, true);
+}
+
+pub fn enter_size_move() {
+    IN_SIZE_MOVE.set(true);
+}
+
+pub fn exit_size_move(window: HWND) {
+    IN_SIZE_MOVE.set(false);
+    sync_monitor(window);
+}
+
+/// Moves the taskbar button to the monitor currently holding `window` when Windows
+/// keeps it pinned to the previous monitor's taskbar under `MMTaskbarMode=2`.
+pub fn sync_monitor(window: HWND) {
+    if IN_SIZE_MOVE.get() || READY.get() != Some(window) {
+        return;
+    }
+    unsafe {
+        if !IsWindowVisible(window).as_bool() || IsIconic(window).as_bool() {
+            return;
+        }
+        let cur = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST).0 as isize;
+        if cur == 0 {
+            return;
+        }
+        let prev = LAST_MONITOR.get();
+        if prev == 0 {
+            LAST_MONITOR.set(cur);
+            return;
+        }
+        if cur != prev {
+            // Update before DeleteTab/AddTab to avoid re-entrant relocation.
+            LAST_MONITOR.set(cur);
+            relocate(window);
+        }
+    }
+}
+
+pub fn relocate(window: HWND) {
+    unsafe {
+        if !IsWindowVisible(window).as_bool() || IsIconic(window).as_bool() {
+            return;
+        }
+        if let Ok(taskbar) =
+            CoCreateInstance::<_, ITaskbarList3>(&TaskbarList, None, CLSCTX_INPROC_SERVER)
+        {
+            if taskbar.HrInit().is_ok() {
+                let _ = taskbar.DeleteTab(window);
+                let _ = taskbar.AddTab(window);
+                if GetForegroundWindow() == window {
+                    let _ = taskbar.ActivateTab(window);
+                }
+            }
+        }
+    }
     let _ = publish(window, true);
 }
 
@@ -150,6 +214,8 @@ pub fn status(playing: Option<bool>) {
 pub fn reset() {
     READY.set(None);
     PLAYING.set(None);
+    LAST_MONITOR.set(0);
+    IN_SIZE_MOVE.set(false);
 }
 
 #[cfg(test)]

@@ -13,6 +13,12 @@ pub struct ActiveDownload {
     pub cancel: Arc<AtomicBool>,
 }
 
+/// A playlist that is downloaded once those before it are done.
+pub struct QueuedDownload {
+    pub uri: String,
+    pub title: String,
+}
+
 #[derive(Clone)]
 pub struct ExportRequest {
     pub tracks: Vec<Track>,
@@ -261,18 +267,44 @@ impl Desk {
         if !uri.starts_with("spotify:playlist:") && uri != LIKED {
             return;
         }
-        if self.is_downloaded(&uri) {
+        if self.is_downloaded(&uri) || self.is_downloading(&uri) {
             return;
         }
+        let title = self
+            .library()
+            .iter()
+            .find(|i| canonical_uri(&i.uri) == uri)
+            .map(|i| item_title(&i.uri, &i.name).to_owned())
+            .unwrap_or_default();
         if self.download.is_some() {
-            ctx.toast(Some(Icon::Info), tr("A download is already in progress."));
+            self.v.download_queue.push(QueuedDownload { uri, title });
+            ctx.toast(Some(Icon::Download), tr("Added to download queue"));
+            ctx.request_repaint();
             return;
         }
+        let title = self.begin_download(ctx, QueuedDownload { uri, title });
+        let msg = if title.is_empty() {
+            tr("Downloading…").to_string()
+        } else {
+            tf("Downloading {name}", &[("name", &title)])
+        };
+        ctx.toast(Some(Icon::Download), &msg);
+    }
+
+    /// Whether this playlist is being downloaded or waits for it.
+    pub fn is_downloading(&self, uri: &str) -> bool {
+        let uri = canonical_uri(uri);
+        self.download.as_ref().is_some_and(|d| d.uri == uri) || self.v.download_queue.iter().any(|q| q.uri == uri)
+    }
+
+    /// Returns the title, which the open page knows best.
+    fn begin_download(&mut self, ctx: &mut Context, next: QueuedDownload) -> String {
+        let QueuedDownload { uri, title } = next;
         let snapshot = match self.pages.get(&Route::item(&uri)).map(AsRef::as_ref) {
             Some(Page::List(l)) => Some(OfflinePlaylist::from(l)),
             _ => None,
         };
-        let title = snapshot.as_ref().map(|p| p.title.clone()).unwrap_or_default();
+        let title = snapshot.as_ref().map_or(title, |p| p.title.clone());
         let total = snapshot.as_ref().map_or(0, |p| p.download_uris().len());
         let cancel = Arc::new(AtomicBool::new(false));
         self.download = Some(ActiveDownload {
@@ -285,17 +317,19 @@ impl Desk {
         });
         self.jobs
             .download_playlist(uri, snapshot, cancel, self.extra.download_quality);
-        let msg = if title.is_empty() {
-            tr("Downloading…").to_string()
-        } else {
-            tf("Downloading {name}", &[("name", &title)])
-        };
-        ctx.toast(Some(Icon::Download), &msg);
         ctx.request_repaint();
+        title
     }
 
     pub fn cancel_download(&mut self, ctx: &mut Context, uri: &str) {
         let uri = canonical_uri(uri);
+        let waiting = self.v.download_queue.len();
+        self.v.download_queue.retain(|q| q.uri != uri);
+        if self.v.download_queue.len() < waiting {
+            ctx.toast(Some(Icon::Info), tr("Download canceled"));
+            ctx.request_repaint();
+            return;
+        }
         let Some(job) = self.download.as_mut().filter(|d| d.uri == uri) else {
             return;
         };
@@ -375,7 +409,37 @@ impl Desk {
                 ctx.toast(Some(Icon::Warning), &message);
             }
         }
+        // Without a message of its own, so that the result of this one can be read.
+        if self.download.is_none() && !self.v.download_queue.is_empty() {
+            let next = self.v.download_queue.remove(0);
+            self.begin_download(ctx, next);
+        }
         ctx.request_repaint();
+    }
+
+    /// The offline download and those that wait for it, each with a way to stop it.
+    pub fn download_list(&mut self, ui: &mut Ui) {
+        let Some(job) = self.download.as_ref() else { return };
+        let status = if job.canceling {
+            tr("Canceling…").to_string()
+        } else if job.total > 0 {
+            tf("Downloading {done} of {total}", &[("done", &job.done.to_string()), ("total", &job.total.to_string())])
+        } else {
+            tr("Downloading…").to_string()
+        };
+        let waiting = self.v.download_queue.iter().map(|q| (q.uri.clone(), q.title.clone(), tr("Waiting").to_string()));
+        let list: Vec<_> = std::iter::once((job.uri.clone(), job.title.clone(), status)).chain(waiting).collect();
+        for (uri, title, status) in list {
+            let a = row(ui, 40.);
+            let button = button_width(ui, tr("Cancel"), 14., 32., 84.);
+            let w = (a.width() - button - 20.).max(40.);
+            text(ui, sub(a, 12., 1., w, 20.), &title, 13.5, Weight::Medium, WHITE);
+            text(ui, sub(a, 12., 20., w, 18.), &status, 12., Weight::Regular, MUTED);
+            if outline(ui, ("cancel-download", &uri), sub(a, a.width() - button, 5., button, 30.), tr("Cancel")) {
+                self.cancel_download(ui.ctx, &uri);
+            }
+        }
+        ui.ctx.request_repaint_after(Duration::from_millis(100));
     }
 
     /// Status at the top of the open library while a download runs. Returns how far
@@ -412,6 +476,10 @@ impl Desk {
         } else {
             String::new()
         };
+        let waiting = self.v.download_queue.len();
+        let longer = format!("{count} · {}", tf("{count} waiting", &[("count", &waiting.to_string())]));
+        let room = a.width() - 44. - ui.ctx.measure(title, 14., Weight::Bold).x;
+        let count = if waiting > 0 && ui.ctx.measure(&longer, 13., Weight::Semibold).x <= room { longer } else { count };
         let clip = rect(a.left(), a.top(), a.width(), shift);
         let opacity = ui.opacity;
         ui.in_rect("download-status", clip, |ui| {
@@ -423,7 +491,7 @@ impl Desk {
                 right(ui, inner, &count, 13., Weight::Semibold, WHITE);
             }
             let track = rect(inner.left(), a.top() + 38., inner.width(), 4.);
-            ui.painter().fill(track, Corner::Capsule, Color::white(0.11));
+            ui.painter().fill(track, Corner::Capsule, tone(0.11));
             let w = track.width() * bar;
             if w > 0.5 {
                 let fill = rect(track.left(), track.top(), w.max(4.), track.height());

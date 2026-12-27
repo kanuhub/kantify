@@ -85,8 +85,9 @@ impl Play {
         } else {
             &state.context_label
         };
-        let playlist = (state.from_context && state.context_uri.starts_with("spotify:playlist:"))
-            .then(|| state.context_uri.clone());
+        let playlist = Some(found::list_of(&state.context_uri))
+            .filter(|list| state.from_context && list.starts_with("spotify:playlist:"))
+            .map(str::to_owned);
         Self {
             started_ms: session::now_ms(),
             day,

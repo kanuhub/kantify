@@ -242,9 +242,11 @@ fn preview_does_not_replace_the_queue_or_resume_a_paused_song() {
     let before = until(&player, "paused", |s| s.paused && s.shuffle && s.repeat == RepeatMode::Track);
     let preview = || PlayerCommand::PreviewMix {
         songs: [1, 2].map(|i| (tracks[i].uri.clone(), tracks[i].duration_ms)),
-        blend: blend(100),
+        blend: blend(600),
     };
     player.send(preview());
+    // A 600 ms lead into an 800 ms overlap starts at -0.75 and moves toward zero.
+    until(&player, "moving through the lead-in", |s| s.mix_preview.is_some_and(|p| (-0.7..0.).contains(&p)));
     let during = until(&player, "overlap", |s| s.mix_preview.is_some_and(|p| p > 0.1));
     assert_eq!(title(&during), "a");
     assert_eq!(during.playback_generation, before.playback_generation);
@@ -260,6 +262,7 @@ fn preview_does_not_replace_the_queue_or_resume_a_paused_song() {
     until(&player, "playing", |s| s.is_playing());
     player.send(preview());
     let overlap = until(&player, "another preview", |s| s.mix_preview.is_some_and(|p| p > 0.1));
+    until(&player, "past the overlap", |s| s.mix_preview.is_some_and(|p| p > 1.));
     let done = until(&player, "automatic stop", |s| s.mix_preview.is_none() && s.position_ms > overlap.position_ms);
     assert_eq!(title(&done), "a");
     assert_eq!(done.playback_generation, before.playback_generation);

@@ -216,6 +216,22 @@ pub fn tune_allocator() {
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 pub fn tune_allocator() {}
 
+/// Advises Windows to trim idle pages from the process working set when the
+/// window is minimized or hidden to the system tray.
+#[cfg(windows)]
+pub fn trim_working_set() {
+    use windows::Win32::System::{
+        ProcessStatus::K32EmptyWorkingSet,
+        Threading::GetCurrentProcess,
+    };
+    unsafe {
+        let _ = K32EmptyWorkingSet(GetCurrentProcess());
+    }
+}
+
+#[cfg(not(windows))]
+pub fn trim_working_set() {}
+
 #[cfg(not(windows))]
 pub fn decode_canvas(bytes: Vec<u8>) -> Option<Vec<Arc<Vec<u8>>>> {
     use super::worker::{FPS, VH, VW};

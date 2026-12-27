@@ -6,7 +6,7 @@ use rust_glass::{
 };
 use mystify_core::readings::{self, LineReading};
 use std::rc::Rc;
-use sung::{attached_supporting_words, focused_row, look_of, looks, next_supporting_transition, rest, rows, Row};
+use sung::{attached_supporting_words, focused_row, is_row_active, look_of, looks, next_lyric_transition, next_supporting_transition, rest, rows, Row};
 
 /// Scale multiplier for the Lyrics → Text size setting (Small / Normal / Large).
 pub fn lyric_scale(size: usize) -> f32 {
@@ -113,6 +113,41 @@ fn lyric_position(start_ms: u64, offset: i64) -> u64 {
     start_ms.saturating_add_signed(-offset)
 }
 
+fn format_offset_seconds(ms: i32) -> String {
+    if ms == 0 {
+        "0.00 s".into()
+    } else {
+        format!("{:+.2} s", ms as f64 / 1000.)
+    }
+}
+
+fn format_offset_input(ms: i32) -> String {
+    if ms == 0 {
+        "0.00".into()
+    } else {
+        format!("{:+.2}", ms as f64 / 1000.)
+    }
+}
+
+fn parse_offset_seconds(raw: &str) -> Option<i32> {
+    let trimmed = raw.trim();
+    let stripped = trimmed
+        .strip_suffix('s')
+        .or_else(|| trimmed.strip_suffix('S'))
+        .unwrap_or(trimmed)
+        .trim()
+        .replace(',', ".");
+    if stripped.is_empty() {
+        return None;
+    }
+    let val = stripped.parse::<f64>().ok()?;
+    if !val.is_finite() {
+        return None;
+    }
+    let ms = (val * 1000.).round();
+    Some(ms.clamp(-Extras::MAX_TRACK_OFFSET_MS as f64, Extras::MAX_TRACK_OFFSET_MS as f64) as i32)
+}
+
 /// Zero-allocation check for whether `l` has any non-instrumental text worth copying.
 fn has_copyable_lyrics(l: &lyrics::Lyrics) -> bool {
     l.lines.iter().any(|line| {
@@ -146,6 +181,21 @@ fn lyric_search_matches_unicode_and_respects_timing_adjustments() {
 }
 
 #[test]
+fn offset_seconds_formatting_and_parsing_roundtrip() {
+    assert_eq!(format_offset_seconds(0), "0.00 s");
+    assert_eq!(format_offset_seconds(250), "+0.25 s");
+    assert_eq!(format_offset_seconds(-1500), "-1.50 s");
+    assert_eq!(parse_offset_seconds("0"), Some(0));
+    assert_eq!(parse_offset_seconds("+0.25 s"), Some(250));
+    assert_eq!(parse_offset_seconds("-1,50S"), Some(-1500));
+    assert_eq!(parse_offset_seconds("999"), Some(Extras::MAX_TRACK_OFFSET_MS));
+    assert_eq!(parse_offset_seconds("-999"), Some(-Extras::MAX_TRACK_OFFSET_MS));
+    assert_eq!(parse_offset_seconds(""), None);
+    assert_eq!(parse_offset_seconds("abc"), None);
+    assert_eq!(parse_offset_seconds("NaN"), None);
+}
+
+#[test]
 fn format_lyrics_text_skips_blank_and_instrumental_lines() {
     let l = lyrics::Lyrics {
         sync_type: "LINE_SYNCED".into(),
@@ -160,7 +210,119 @@ fn format_lyrics_text_skips_blank_and_instrumental_lines() {
     assert_eq!(format_lyrics_text(&l), "First line\nSecond line");
 }
 
+#[test]
+fn a_song_keeps_its_own_timing() {
+    let mut extra = Extras { offset: 200, ..Default::default() };
+    extra.set_track_offset("spotify:track:a", -1500);
+    extra.set_track_offset("spotify:track:b", 90_000);
+    let again: Extras = serde_json::from_str(&serde_json::to_string(&extra).unwrap()).unwrap();
+    assert_eq!(["a", "b", "c"].map(|n| again.effective_lyric_offset(&format!("spotify:track:{n}"))), [-1300, 30_200, 200]);
+    extra.set_track_offset("spotify:track:a", 0);
+    assert!(!extra.track_offsets.contains_key("spotify:track:a"));
+}
+
 impl Desk {
+    /// A panel above its button that moves the lines of one song. The setting stays as it is for the others.
+    fn song_offset_popup(&mut self, ui: &mut Ui, song: &Track, offset_btn: Rect) {
+        let song_offset = self.extra.track_offset(&song.uri);
+        let global_offset = self.extra.offset;
+        let screen = ui.ctx.screen.shrink(12.);
+        let button = |ctx: &mut Context, label: &str| (ctx.measure(label, 13., Weight::Semibold).x + 28.).max(68.);
+        let (apply_w, reset_w) = (button(ui.ctx, tr("Apply")), button(ui.ctx, tr("Reset")));
+        let pw = (apply_w + reset_w + 144.).max(316.).min(screen.width());
+        let ph = if global_offset != 0 { 166. } else { 146. };
+        let px = offset_btn.left().clamp(screen.left(), (screen.right() - pw).max(screen.left()));
+        let py = (offset_btn.top() - ph - 8.).clamp(screen.top(), (screen.bottom() - ph).max(screen.top()));
+        let popup_rect = rect(px, py, pw, ph);
+        let mut close_popup = false;
+        let mut new_offset: Option<i32> = None;
+        let mut editing_now = false;
+        Panel::new(("lyric-offset-popup", &song.uri), popup_rect)
+            .order(Order::Popup)
+            .padding(14.)
+            .corner(18.)
+            .show(ui.ctx, |ui| {
+                let inner = ui.available();
+                let w = inner.width();
+                text(ui, sub(inner, 0., 0., w - 82., 24.), tr("Song lyric offset"), 14., Weight::Semibold, WHITE);
+                right(
+                    ui,
+                    sub(inner, w - 80., 0., 80., 24.),
+                    &format_offset_seconds(song_offset),
+                    13.,
+                    Weight::Semibold,
+                    if song_offset != 0 { accent_color() } else { MUTED },
+                );
+                let mut y = 28.;
+                if global_offset != 0 {
+                    text(
+                        ui,
+                        sub(inner, 0., y, w, 18.),
+                        &tf("Global: {offset}", &[("offset", &format_offset_seconds(global_offset))]),
+                        11.5,
+                        Weight::Regular,
+                        MUTED,
+                    );
+                    y += 22.;
+                }
+                let step_gap = 6.;
+                let step_w = (w - step_gap * 3.) / 4.;
+                for (i, (label, delta)) in [
+                    ("-0.5s", -500),
+                    ("-0.05s", -50),
+                    ("+0.05s", 50),
+                    ("+0.5s", 500),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let bx = i as f32 * (step_w + step_gap);
+                    if pill(ui, ("offset-step", i), sub(inner, bx, y, step_w, 30.), label, None, false) {
+                        new_offset = Some((song_offset + delta).clamp(
+                            -Extras::MAX_TRACK_OFFSET_MS,
+                            Extras::MAX_TRACK_OFFSET_MS,
+                        ));
+                    }
+                }
+                y += 40.;
+                let input_w = (w - reset_w - apply_w - 12.).max(60.);
+                let r = ui.in_rect("offset-input", sub(inner, 0., y, input_w, 34.), |ui| {
+                    ui.add(TextEdit::new(&mut self.v.collection_tools.lyrics.offset_input).hint("0.00").width(input_w))
+                });
+                if std::mem::take(&mut self.v.collection_tools.lyrics.offset_focus) {
+                    ui.ctx.set_focus(Some(r.id));
+                    ui.ctx.request_repaint();
+                }
+                editing_now = r.focused;
+                let apply_enter = r.focused && ui.ctx.input.take_key(Key::Enter);
+                if pill(ui, "offset-apply", sub(inner, input_w + 6., y, apply_w, 34.), tr("Apply"), None, false) || apply_enter {
+                    if let Some(parsed) = parse_offset_seconds(&self.v.collection_tools.lyrics.offset_input) {
+                        new_offset = Some(parsed);
+                    }
+                }
+                if pill(ui, "offset-reset-song", sub(inner, input_w + apply_w + 12., y, reset_w, 34.), tr("Reset"), None, false) {
+                    new_offset = Some(0);
+                }
+            });
+        self.v.editing |= editing_now;
+        if let Some(next_ms) = new_offset {
+            self.extra.set_track_offset(&song.uri, next_ms);
+            let formatted = format_offset_input(self.extra.track_offset(&song.uri));
+            self.v.collection_tools.lyrics.offset_input = formatted;
+            self.save();
+            ui.ctx.request_repaint();
+        }
+        if ui.ctx.input.pressed
+            && ui.ctx.input.pointer.is_some_and(|p| !popup_rect.contains(p) && !offset_btn.contains(p))
+        {
+            close_popup = true;
+        }
+        if close_popup {
+            self.v.collection_tools.lyrics.offset_open = false;
+            ui.ctx.set_focus(None);
+            ui.ctx.request_repaint();
+        }
+    }
     /// Find in the current lyrics only. Never fetch a second copy or submit the query.
     fn find_lyrics(&mut self, ui: &mut Ui, b: Rect, song: &Track, l: &lyrics::Lyrics, synced: bool) -> bool {
         let search = &mut self.v.collection_tools.lyrics;
@@ -173,13 +335,25 @@ impl Desk {
             if icon(ui, "find-lyrics", toggle, Icon::Search, tr("Find in lyrics"), false) {
                 search.open = true;
                 search.focus = true;
+                search.offset_open = false;
                 ui.ctx.request_repaint();
             }
             if has_copyable_lyrics(l)
-                && icon(ui, "copy-lyrics", sub(foot, 38., 0., 34., 36.), Icon::Copy, tr("Copy full lyrics"), false)
+                && icon(ui, "copy-lyrics", sub(foot, 34., 0., 34., 36.), Icon::Copy, tr("Copy full lyrics"), false)
             {
                 ui.ctx.copy_text(format_lyrics_text(l));
                 ui.ctx.toast(Some(Icon::Check), tr("Copied lyrics"));
+            }
+            let song_offset = self.extra.track_offset(&song.uri);
+            let offset_btn = sub(foot, 68., 0., 34., 36.);
+            if synced && icon(ui, "lyric-offset", offset_btn, Icon::Clock, tr("Song lyric offset"), search.offset_open || song_offset != 0) {
+                search.offset_open ^= true;
+                search.offset_focus = search.offset_open;
+                search.offset_input = format_offset_input(song_offset);
+                ui.ctx.request_repaint();
+            }
+            if synced && search.offset_open {
+                self.song_offset_popup(ui, song, offset_btn);
             }
             return false;
         }
@@ -237,7 +411,7 @@ impl Desk {
             search.open = false;
             search.query.clear();
             ui.ctx.set_focus(None);
-            self.seek_active(lyric_position(ms, self.extra.offset as i64));
+            self.seek_active(lyric_position(ms, self.extra.effective_lyric_offset(&song.uri)));
             ui.ctx.request_repaint();
         } else if let Some(line) = copy_menu {
             self.popup(ui.ctx, menus::Menu::Lyric { line, full: format_lyrics_text(l) });
@@ -266,10 +440,14 @@ impl Desk {
         let (furigana, latin) = readings::wanted(l.lines.iter().map(|l| l.words.as_str()));
         let chips = [(furigana, tr("Furigana"), &mut self.extra.no_furigana, false), (latin, tr("Romanization"), &mut self.extra.lyric_latin, true)];
         let chips: Vec<_> = chips.into_iter().filter(|c| c.0).map(|c| (c.1, ui.ctx.measure(c.1, 12., Weight::Semibold).x + 20., c.2, c.3)).collect();
-        let taken = chips.iter().map(|c| c.1 + 6.).sum::<f32>();
+        let mut taken = chips.iter().map(|c| c.1 + 6.).sum::<f32>();
+        // Three buttons stand next to them.
+        let tight = if taken > a.width() { 6. } else { 0. };
+        taken -= tight * 2. * chips.len() as f32;
         let mut x = if flat { a.width() - taken } else { (a.width() - taken) * 0.5 };
         let mut pressed = false;
         for (label, w, flag, on) in chips {
+            let w = w - tight * 2.;
             if chip(ui, label, sub(a, x + 6., a.height() * 0.5 - 12., w, 24.), label, *flag == on) {
                 *flag ^= true;
                 pressed = true
@@ -346,7 +524,8 @@ impl Desk {
         let b = rect(a.center().x - width * 0.5, a.top(), width, (a.height() - 40.).max(1.));
         if !l.lines.is_empty() && self.find_lyrics(ui, b, song, l, synced) { return; }
         let done = ui.in_rect(("verse", &song.uri, big), b, |ui| {
-            let now = clock(ui, pos, playing).saturating_add_signed(self.extra.offset as i64);
+            let offset = self.extra.effective_lyric_offset(&song.uri);
+            let now = clock(ui, pos, playing).saturating_add_signed(offset);
             let source = (Arc::as_ptr(page.as_ref().unwrap()) as usize, found.as_ref().map_or(0, |r| Arc::as_ptr(r) as usize));
             let id = ui.make_id(("metric", wrap.to_bits(), size.to_bits(), source, show, song.duration_ms));
             let pad = size * 0.78;
@@ -395,7 +574,7 @@ impl Desk {
             let follow = synced && ui.ctx.time >= resume && (last != Some(n) || resume > 0.);
             let mode = if self.extra.reduce { LyricMode::Line } else { self.extra.lyric_mode };
             let tint = song.color.map(Color::hex).unwrap_or(accent_color()).lerp(WHITE, 0.80);
-            let mut next = laid.0.get(active.map_or(0, |n| n + 1)).map(|r| r.from.saturating_sub(now).max(1));
+            let mut next = next_lyric_transition(&laid.0, l, now);
             let mut wake = |ms: u64| next = Some(next.map_or(ms, |n| n.min(ms)));
             if let Some(ms) = next_supporting_transition(l, now) {
                 wake(ms);
@@ -406,7 +585,7 @@ impl Desk {
                 ui.space(lead);
                 for (n, (line, full)) in laid.0.iter().zip(laid.1.iter()).enumerate() {
                     let standalone_bg = line.line.is_some_and(|i| l.lines[i].is_background);
-                    let on = active == Some(n) || (synced && standalone_bg && now >= line.from && now < line.until);
+                    let on = synced && is_row_active(&laid.0, l, n, active, now);
                     let lit = ui.ctx.animate_bool(id.with(("focus", n)), on, Tuning::new(0.42, 0.86)).clamp(0., 1.);
                     let r = row(ui, if line.line.is_some() { *full } else { full * lit });
                     if !ui.clip.intersects(&r) {
@@ -453,7 +632,7 @@ impl Desk {
                     let words = &lyric.words;
                     let (response, h) = hit(ui, i, r, words);
                     if response.clicked() && synced {
-                        self.seek_active(lyric_position(line.from, self.extra.offset as i64));
+                        self.seek_active(lyric_position(line.from, offset));
                         ui.ctx.set(manual, 0.01f64)
                     } else if response.secondary_clicked {
                         self.popup(ui.ctx, menus::Menu::Lyric { line: words.clone(), full: format_lyrics_text(l) });
@@ -468,7 +647,8 @@ impl Desk {
                     let at = vec2(left(&main), r.center().y - total_h * 0.5);
                     let grow_factor = if standalone_bg { 0.04 } else if flat { 0.07 } else if big { 0.12 } else { 0.065 };
                     let scale = 1. + if self.extra.reduce { 0. } else { lit * grow_factor };
-                    let base_dim = shade(active.is_some_and(|x| n < x), h);
+                    let sung = !on && (active.is_some_and(|x| n < x) || (synced && now >= line.until));
+                    let base_dim = shade(sung, h);
                     let dim = if standalone_bg { base_dim.fade(0.78) } else { base_dim };
                     let peak = if standalone_bg { WHITE.fade(0.84) } else { WHITE };
                     let bright = dim.lerp(peak, if on { 1. } else { lit.max(if flat { 0. } else { h * 0.5 }) });
@@ -560,8 +740,9 @@ impl Desk {
             center(ui, a, tr("Instrumental"), 22., Weight::Bold, MUTED);
             return;
         }
-        if (furigana || latin) && !self.v.collection_tools.lyrics.open {
-            self.verse_foot(ui, rect(b.left() + 76., b.bottom() + 6., (width - 76.).max(1.), 26.), l, flat)
+        let foot = &self.v.collection_tools.lyrics;
+        if (furigana || latin) && !foot.open {
+            self.verse_foot(ui, rect(b.left() + 102., b.bottom() + 6., (width - 102.).max(1.), 26.), l, flat)
         }
     }
 }

@@ -23,6 +23,19 @@ struct ExtSnapshot {
 }
 
 impl Desk {
+    /// What the script of the chosen theme lets listeners change, and why it stopped if it did.
+    pub fn theme_script(&mut self, ui: &mut Ui) {
+        let Some(run) = self.extensions.runs.iter().find(|r| r.theme) else { return };
+        let (id, file, name, fields, error) = (run.id, run.file.clone(), run.name.clone(), run.settings.clone(), run.error.clone());
+        let mut acts = Vec::new();
+        self.render_extension_settings_fields(ui, &file, id, &fields, &[], &mut acts);
+        if let Some(error) = error {
+            note(ui, &error, PINK)
+        }
+        for act in acts {
+            self.carry_out(ui.ctx, &file, &name, act);
+        }
+    }
     fn snapshot_extension(&self, f: &Found, with_code: bool) -> ExtSnapshot {
         let granted = self.extra.extensions.iter().find(|e| e.file == f.file);
         let enabled = granted.is_some();
@@ -99,8 +112,8 @@ impl Desk {
         let switcher = sub(head, head.width() - switch_w, 4., switch_w, 36.);
         {
             let mut p = ui.painter();
-            p.fill(switcher, 11., Color::white(0.06));
-            p.stroke(switcher, 11., 1., Color::white(0.08));
+            p.fill(switcher, 11., tone(0.06));
+            p.stroke(switcher, 11., 1., tone(0.08));
         }
         let half = (switch_w - 6.) * 0.5;
         let views = [
@@ -112,12 +125,12 @@ impl Desk {
             let on = self.extra.extensions_view == mode;
             let (r, h) = hit(ui, ("ext-view", idx), b, label);
             let t = ui.ctx.animate_bool(r.id.with("sel"), on, Tuning::SNAP);
-            let bg = Color::white(0.06 * h).lerp(accent_color().fade(0.24), t);
+            let bg = tone(0.06 * h).lerp(accent_color().fade(0.24), t);
             ui.painter().fill(b, 8., bg);
             if t > 0.01 {
                 ui.painter().stroke(b, 8., 1., accent_color().fade(0.45 * t));
             }
-            let fg = muted_color().lerp(WHITE, h.max(t));
+            let fg = muted_color().lerp(text_color(), h.max(t));
             let text_w = ui.ctx.measure(label, 12.5, Weight::Semibold).x;
             let total_w = 15. + 5. + text_w;
             let sx = b.center().x - total_w * 0.5;
@@ -337,7 +350,7 @@ impl Desk {
             let base = if css::spotify() {
                 crate::spotify::raised_color().lerp(crate::spotify::hover_color(), hover_card)
             } else {
-                Color::white(0.042 + 0.045 * hover_card)
+                tone(0.042 + 0.045 * hover_card)
             };
             p.fill(card, 16., base);
             let border = if item.error.is_some() {
@@ -345,7 +358,7 @@ impl Desk {
             } else if item.enabled {
                 accent_color().fade(0.28 + 0.25 * hover_card)
             } else {
-                Color::white(0.08 + 0.1 * hover_card)
+                tone(0.08 + 0.1 * hover_card)
             };
             p.stroke(card, 16., 1., border);
         }
@@ -373,12 +386,12 @@ impl Desk {
             } else if item.enabled {
                 accent_color().fade(0.20)
             } else {
-                Color::white(0.055)
+                tone(0.055)
             };
             let bot_tint = if item.enabled {
                 accent_color().fade(0.06)
             } else {
-                Color::white(0.02)
+                tone(0.02)
             };
             p.gradient(banner, 11., top_tint, bot_tint, vec2(0., 1.));
             let badge = Rect::from_center_size(
@@ -391,7 +404,7 @@ impl Desk {
                 if item.enabled {
                     accent_color().fade(0.24)
                 } else {
-                    Color::white(0.08)
+                    tone(0.08)
                 },
             );
             p.icon(
@@ -401,7 +414,7 @@ impl Desk {
                 if item.error.is_some() {
                     PINK
                 } else if item.enabled {
-                    accent_color().lerp(WHITE, 0.35)
+                    accent_color().lerp(text_color(), 0.35)
                 } else {
                     WHITE.fade(0.85)
                 },
@@ -471,7 +484,7 @@ impl Desk {
             let max_tag_w = (card.width() - 88.).max(40.);
             let tw = (ui.ctx.measure(tag_text, 11.5, Weight::Semibold).x + 16.).min(max_tag_w);
             let pill_r = sub(card, body_x, card.height() - 36., tw, 24.);
-            ui.painter().fill(pill_r, Corner::Capsule, Color::white(0.065));
+            ui.painter().fill(pill_r, Corner::Capsule, tone(0.065));
             center(ui, pill_r, tag_text, 11.5, Weight::Semibold, tag_col);
         }
 
@@ -505,7 +518,7 @@ impl Desk {
             let base = if css::spotify() {
                 crate::spotify::raised_color().lerp(crate::spotify::hover_color(), hover_row)
             } else {
-                Color::white(0.036 + 0.045 * hover_row)
+                tone(0.036 + 0.045 * hover_row)
             };
             p.fill(row_rect, 14., base);
             let border = if item.error.is_some() {
@@ -513,7 +526,7 @@ impl Desk {
             } else if item.enabled {
                 accent_color().fade(0.24 + 0.24 * hover_row)
             } else {
-                Color::white(0.075 + 0.09 * hover_row)
+                tone(0.075 + 0.09 * hover_row)
             };
             p.stroke(row_rect, 14., 1., border);
         }
@@ -537,7 +550,7 @@ impl Desk {
                 } else if item.enabled {
                     accent_color().fade(0.20)
                 } else {
-                    Color::white(0.075)
+                    tone(0.075)
                 },
             );
             p.icon(
@@ -547,7 +560,7 @@ impl Desk {
                 if item.error.is_some() {
                     PINK
                 } else if item.enabled {
-                    accent_color().lerp(WHITE, 0.3)
+                    accent_color().lerp(text_color(), 0.3)
                 } else {
                     WHITE.fade(0.85)
                 },
@@ -613,7 +626,7 @@ impl Desk {
             vec2(row_rect.right() - 20., row_rect.center().y),
             16.,
             Icon::ChevronRight,
-            muted_color().lerp(WHITE, hover_row),
+            muted_color().lerp(text_color(), hover_row),
         );
 
         let toggled = tr_resp.changed();
@@ -642,10 +655,10 @@ fn detail_card(ui: &mut Ui, id: impl Hash, body: impl FnOnce(&mut Ui)) {
         let bg = if css::spotify() {
             crate::spotify::raised_color()
         } else {
-            Color::white(0.036)
+            tone(0.036)
         };
         p.fill(r, 16., bg);
-        p.stroke(r, 16., 1., Color::white(0.085));
+        p.stroke(r, 16., 1., tone(0.085));
     };
     backed(ui, ("ext-detail-card", id), vec2(16., 14.), paint, |ui| {
         let old = ui.spacing;
@@ -682,10 +695,10 @@ fn draw_status_badge(ui: &mut Ui, anchor: Vec2, item: &ExtSnapshot, align_right:
         (
             tr("Running"),
             accent_color().fade(0.26),
-            accent_color().lerp(WHITE, 0.45),
+            accent_color().lerp(text_color(), 0.45),
         )
     } else if item.enabled {
-        (tr("Starting…"), Color::white(0.12), WHITE)
+        (tr("Starting…"), tone(0.12), WHITE)
     } else {
         (tr("Off"), Color::black(0.32), muted_color())
     };
