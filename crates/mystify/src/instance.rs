@@ -2,15 +2,14 @@
 //! window forward instead of creating another copy.
 use std::time::{Duration, Instant};
 
-/// Installed copies are called `Mystify.exe` (or legacy `Stopify.exe`), downloaded ones carry the version in their name.
+/// Installed copies are called `Kantify.exe`, downloaded ones carry the version in their name.
 #[cfg(any(windows, test))]
 fn player_file(path: &std::path::Path) -> bool {
     let name = path.to_string_lossy().to_ascii_lowercase();
     let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
     name.strip_suffix(".exe")
         .and_then(|name| {
-            name.strip_prefix("mystify")
-                .or_else(|| name.strip_prefix("stopify"))
+            name.strip_prefix("kantify")
         })
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(['-', ' ', '(', '_', '.']))
 }
@@ -78,7 +77,7 @@ mod imp {
     };
 
     // Share the lock with older builds during profile migration.
-    const MUTEX: &str = "Local\\Stopify.Player.v1";
+    const MUTEX: &str = "Local\\Kantify.Player.v1";
 
     pub struct Guard(Option<HANDLE>);
 
@@ -114,8 +113,8 @@ mod imp {
         found: Vec<HWND>,
     }
 
-    /// Whether a program is a copy of Mystify. A window title is not enough: a
-    /// folder or a web page called "Mystify" has the same one.
+    /// Whether a program is a copy of Kantify. A window title is not enough: a
+    /// folder or a web page called "Kantify" has the same one.
     fn is_player(pid: u32) -> bool {
         // A portable copy may have been given any name, but starts from the same file.
         let same = |path: &Path| {
@@ -135,7 +134,7 @@ mod imp {
         if len > 0
             && matches!(
                 String::from_utf16_lossy(&text[..len as usize]).as_str(),
-                "Mystify" | "Stopify"
+                "Kantify"
             )
             && is_player(window_pid(hwnd))
             && !search.found.contains(&hwnd)
@@ -237,7 +236,7 @@ mod imp {
             .to_ascii_lowercase()
     }
 
-    /// Closes running Mystify windows gracefully so they save playback first.
+    /// Closes running Kantify windows gracefully so they save playback first.
     /// `target` limits the gesture to processes started from that executable.
     pub fn close_running(target: Option<&Path>) -> Result<usize, String> {
         let windows = player_windows(false);
@@ -310,7 +309,7 @@ mod imp {
             }
         }
         if failed {
-            Err(crate::i18n::tr("Couldn’t close the open Mystify window.").into())
+            Err(crate::i18n::tr("Couldn’t close the open Kantify window.").into())
         } else {
             Ok(selected.len())
         }
@@ -362,7 +361,7 @@ mod imp {
         #[cfg(target_os = "macos")]
         {
             return Command::new("osascript")
-                .args(["-e", r#"tell application "Mystify" to activate"#])
+                .args(["-e", r#"tell application "Kantify" to activate"#])
                 .output()
                 .is_ok_and(|out| out.status.success());
         }
@@ -373,14 +372,14 @@ mod imp {
                 return true;
             }
             for (bin, args) in [
-                ("wmctrl", vec!["-a", "Mystify"]),
+                ("wmctrl", vec!["-a", "Kantify"]),
                 (
                     "xdotool",
                     vec![
                         "search",
                         "--onlyvisible",
                         "--name",
-                        "^Mystify$",
+                        "^Kantify$",
                         "windowactivate",
                         "--sync",
                     ],
@@ -420,21 +419,21 @@ mod tests {
     use std::path::Path;
 
     #[test]
-    fn only_mystify_programs_count_as_the_player() {
+    fn only_kantify_programs_count_as_the_player() {
         for path in [
-            r"C:\Users\a\AppData\Local\Programs\Mystify\Mystify.exe",
-            r"C:\Users\a\Downloads\Mystify-0.2.0-Portable.exe",
-            r"C:\Users\a\Downloads\Mystify-0.2.0-Setup.exe",
-            r"C:\Users\a\Downloads\mystify-0.2.0-portable (1).exe",
-            r"D:\Stopify\Stopify.exe",
+            r"C:\Users\a\AppData\Local\Programs\Kantify\Kantify.exe",
+            r"C:\Users\a\Downloads\Kantify-0.2.0-Portable.exe",
+            r"C:\Users\a\Downloads\Kantify-0.2.0-Setup.exe",
+            r"C:\Users\a\Downloads\kantify-0.2.0-portable (1).exe",
         ] {
             assert!(player_file(Path::new(path)), "{path}");
         }
         for path in [
             r"C:\Windows\explorer.exe",
-            r"C:\Program Files\Mystify\chrome.exe",
-            r"C:\tools\mystifying.exe",
-            r"C:\tools\Mystify",
+            r"C:\Program Files\Kantify\chrome.exe",
+            r"C:\tools\kantifying.exe",
+            r"C:\Programs\Mystify\Mystify.exe",
+            r"C:\tools\Kantify",
         ] {
             assert!(!player_file(Path::new(path)), "{path}");
         }

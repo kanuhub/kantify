@@ -1,4 +1,4 @@
-//! DLNA / UPnP & Sonos integration for Mystify's Devices pane and playback loop.
+//! DLNA / UPnP & Sonos integration for Kantify's Devices pane and playback loop.
 
 use super::*;
 use connect::{DeviceKind, DeviceView};

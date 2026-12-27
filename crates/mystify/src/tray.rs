@@ -109,7 +109,7 @@ mod imp {
     use zbus::interface;
     use zbus::zvariant::{OwnedObjectPath, OwnedValue, Str, Value};
 
-    const BUS_NAME: &str = "org.kde.StatusNotifierItem.mystify";
+    const BUS_NAME: &str = "org.kde.StatusNotifierItem.kantify";
     const ITEM_PATH: &str = "/StatusNotifierItem";
     const ITEM: &str = "org.kde.StatusNotifierItem";
     const WATCHER: &str = "org.kde.StatusNotifierWatcher";
@@ -140,7 +140,7 @@ mod imp {
     fn tip() -> String {
         TIP.lock()
             .map(|s| s.clone())
-            .unwrap_or_else(|_| "Mystify".into())
+            .unwrap_or_else(|_| "Kantify".into())
     }
 
     fn icon_pixmap() -> Vec<Pixmap> {
@@ -171,11 +171,11 @@ mod imp {
         }
         #[zbus(property)]
         fn id(&self) -> String {
-            "mystify".into()
+            "kantify".into()
         }
         #[zbus(property)]
         fn title(&self) -> String {
-            "Mystify".into()
+            "Kantify".into()
         }
         #[zbus(property)]
         fn status(&self) -> String {
@@ -191,7 +191,7 @@ mod imp {
         }
         #[zbus(property)]
         fn icon_name(&self) -> String {
-            "mystify".into()
+            "kantify".into()
         }
         #[zbus(property)]
         fn icon_pixmap(&self) -> Vec<Pixmap> {
@@ -220,7 +220,7 @@ mod imp {
         #[zbus(property)]
         fn tool_tip(&self) -> (String, Vec<Pixmap>, String, String) {
             let t = tip();
-            ("mystify".into(), icon_pixmap(), t.clone(), t)
+            ("kantify".into(), icon_pixmap(), t.clone(), t)
         }
         #[zbus(property)]
         fn item_is_menu(&self) -> bool {
@@ -267,9 +267,9 @@ mod imp {
             let label = match id {
                 1 => {
                     if VISIBLE.load(Ordering::Relaxed) {
-                        tr("Hide Mystify")
+                        tr("Hide Kantify")
                     } else {
-                        tr("Show Mystify")
+                        tr("Show Kantify")
                     }
                 }
                 2 => {
@@ -281,7 +281,7 @@ mod imp {
                 }
                 3 => tr("Next track"),
                 4 => tr("Previous track"),
-                5 => tr("Quit Mystify"),
+                5 => tr("Quit Kantify"),
                 _ => "",
             };
             p.insert("label".into(), sval(label));
@@ -404,7 +404,7 @@ mod imp {
         }
     }
 
-    /// Shows the window of the Mystify that is already running.
+    /// Shows the window of the Kantify that is already running.
     pub fn raise_running() -> bool {
         zbus::blocking::connection::Builder::session()
             .and_then(|b| b.method_timeout(Duration::from_secs(1)).build())
@@ -615,7 +615,7 @@ mod imp {
         let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
         if let Some(button) = item.button(mtm) {
             button.setTitle(&NSString::from_str("♪"));
-            button.setToolTip(Some(&NSString::from_str("Mystify")));
+            button.setToolTip(Some(&NSString::from_str("Kantify")));
         }
         let menu = NSMenu::new(mtm);
         menu.setAutoenablesItems(false);
@@ -624,7 +624,7 @@ mod imp {
         let visibility = menu_item(
             &menu,
             mtm,
-            crate::i18n::tr("Hide Mystify"),
+            crate::i18n::tr("Hide Kantify"),
             sel!(toggleVisibility:),
             target,
         );
@@ -654,7 +654,7 @@ mod imp {
         let quit = menu_item(
             &menu,
             mtm,
-            crate::i18n::tr("Quit Mystify"),
+            crate::i18n::tr("Quit Kantify"),
             sel!(quitMystify:),
             target,
         );
@@ -680,9 +680,9 @@ mod imp {
 
     fn sync_visibility(tray: &MacTray) {
         let label = if VISIBLE.load(Ordering::Relaxed) {
-            crate::i18n::tr("Hide Mystify")
+            crate::i18n::tr("Hide Kantify")
         } else {
-            crate::i18n::tr("Show Mystify")
+            crate::i18n::tr("Show Kantify")
         };
         tray.visibility.setTitle(&NSString::from_str(label));
     }
@@ -702,7 +702,7 @@ mod imp {
                 tray.previous
                     .setTitle(&NSString::from_str(crate::i18n::tr("Previous track")));
                 tray.quit
-                    .setTitle(&NSString::from_str(crate::i18n::tr("Quit Mystify")));
+                    .setTitle(&NSString::from_str(crate::i18n::tr("Quit Kantify")));
             }
         });
     }
@@ -825,7 +825,7 @@ mod imp {
         data.hIcon = HICON(HICON_RAW.load(Ordering::Relaxed) as *mut _);
         let tip = TIP.lock().map(|s| s.clone()).unwrap_or_default();
         let tip = if tip.is_empty() {
-            "Mystify".to_owned()
+            "Kantify".to_owned()
         } else {
             tip
         };
@@ -889,9 +889,9 @@ mod imp {
             menu,
             1,
             if visible {
-                tr("Hide Mystify")
+                tr("Hide Kantify")
             } else {
-                tr("Show Mystify")
+                tr("Show Kantify")
             },
         );
         menu_separator(menu);
@@ -907,7 +907,7 @@ mod imp {
         menu_item(menu, 3, tr("Next track"));
         menu_item(menu, 4, tr("Previous track"));
         menu_separator(menu);
-        menu_item(menu, 5, tr("Quit Mystify"));
+        menu_item(menu, 5, tr("Quit Kantify"));
         let mut point = POINT::default();
         let _ = unsafe { GetCursorPos(&mut point) };
         unsafe {

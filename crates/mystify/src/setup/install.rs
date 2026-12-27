@@ -13,9 +13,9 @@ use windows::{
 };
 use windows_registry::{Transaction, CURRENT_USER};
 
-const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Mystify";
-const LINK: &str = "Mystify.lnk";
-const TRAILER: &[u8; 16] = b"Mystify.Setup.v1";
+const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Kantify";
+const LINK: &str = "Kantify.lnk";
+const TRAILER: &[u8; 16] = b"Kantify.Setup.v1";
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub fn is_setup(file: &mut File) -> io::Result<bool> {
@@ -34,7 +34,7 @@ fn copy_payload(source: &Path, dest: &Path) -> Result<()> {
     input.rewind()?;
     let mut output = File::create_new(dest)?;
     if io::copy(&mut input.take(size), &mut output)? != size {
-        return Err(tr("Incomplete installer. Download Mystify again.").into());
+        return Err(tr("Incomplete installer. Download Kantify again.").into());
     }
     output.sync_all()?;
     Ok(())
@@ -51,7 +51,7 @@ fn folder(id: &GUID) -> Result<PathBuf> {
 
 pub fn registered() -> Option<PathBuf> {
     let key = CURRENT_USER.open(KEY).ok()?;
-    Some(PathBuf::from(key.get_string("InstallLocation").ok()?).join("Mystify.exe"))
+    Some(PathBuf::from(key.get_string("InstallLocation").ok()?).join("Kantify.exe"))
 }
 
 // Shell links expand DOS short names. The target itself may already have
@@ -80,7 +80,7 @@ pub fn downloads_dir() -> Option<PathBuf> {
 pub fn default_dir() -> PathBuf {
     folder(&FOLDERID_LocalAppData)
         .unwrap_or_else(|_| PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()))
-        .join(r"Programs\Mystify")
+        .join(r"Programs\Kantify")
 }
 
 pub fn sync_version(exe: &Path) -> bool {
@@ -124,7 +124,7 @@ fn shortcut(path: &Path, exe: &Path, create: bool) -> Result<bool> {
             let ours = same_target(Path::new(&path_text), exe);
             if create && !ours {
                 return Err(
-                    tr("A different Mystify shortcut already exists. Rename it first.").into(),
+                    tr("A different Kantify shortcut already exists. Rename it first.").into(),
                 );
             }
             if !create && ours {
@@ -163,7 +163,7 @@ impl Locations {
 
     fn install(&self, source: &Path, dir: &Path) -> Result<()> {
         let _apt = apartment()?;
-        let exe = dir.join("Mystify.exe");
+        let exe = dir.join("Kantify.exe");
         let txn = Transaction::new()?;
         let key = CURRENT_USER
             .options()
@@ -191,7 +191,7 @@ impl Locations {
         super::drives::check_space(dir, source.metadata()?.len())?;
         fs::create_dir_all(dir)?;
         let stage = dir.join(format!("{}.tmp", uuid::Uuid::new_v4()));
-        let backup = dir.join(format!("Mystify.exe.{}.previous", uuid::Uuid::new_v4()));
+        let backup = dir.join(format!("Kantify.exe.{}.previous", uuid::Uuid::new_v4()));
         let mut saved = false;
         let mut placed = false;
         let mut created = Vec::new();
@@ -210,8 +210,8 @@ impl Locations {
                     created.push(link);
                 }
             }
-            key.set_string("DisplayName", "Mystify")?;
-            key.set_string("Publisher", "Mystify")?;
+            key.set_string("DisplayName", "Kantify")?;
+            key.set_string("Publisher", "Kantify")?;
             key.set_string("DisplayVersion", CURRENT_VERSION)?;
             key.set_string("InstallLocation", dir.to_string_lossy())?;
             key.set_string("DisplayIcon", format!("\"{}\",0", exe.display()))?;
@@ -267,13 +267,13 @@ pub fn install(dir: &Path, desktop: bool) -> std::result::Result<(), String> {
         Locations::user(desktop)?.install(&source, &dir)?;
         crate::instance::close_running(None).map_err(|error| {
             tf(
-                "Mystify is installed. Close the open app and start Mystify again. {error}",
+                "Kantify is installed. Close the open app and start Kantify again. {error}",
                 &[("error", &error.to_string())],
             )
         })?;
         if old_link {
             if let (Ok(_apt), Ok(folder)) = (apartment(), folder(&FOLDERID_Desktop)) {
-                let _ = shortcut(&folder.join(LINK), &dir.join("Mystify.exe"), false);
+                let _ = shortcut(&folder.join(LINK), &dir.join("Kantify.exe"), false);
             }
         }
         Ok(())
@@ -343,15 +343,15 @@ mod tests {
     #[test]
     fn setup_repairs_and_rolls_back_without_overwriting_other_files() -> Result<()> {
         let id = uuid::Uuid::new_v4();
-        let tmp = std::env::temp_dir().join(format!("Mystify test {id}"));
-        let dir = tmp.join("Музыка & Mystify");
-        let exe = dir.join("Mystify.exe");
+        let tmp = std::env::temp_dir().join(format!("Kantify test {id}"));
+        let dir = tmp.join("Музыка & Kantify");
+        let exe = dir.join("Kantify.exe");
         fs::create_dir_all(&dir)?;
         let setup = tmp.join("Renamed.exe");
         let payload = b"Portable test file, no trailer";
         fs::write(&setup, [payload.as_slice(), TRAILER].concat())?;
         let mut locations = Locations {
-            key: format!(r"Software\MystifyTest-{id}"),
+            key: format!(r"Software\KantifyTest-{id}"),
             menu: tmp.join("Start.lnk"),
             desktop: None,
         };

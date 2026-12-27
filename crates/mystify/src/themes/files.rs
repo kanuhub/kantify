@@ -291,7 +291,7 @@ impl Desk {
                 self.set_theme(ctx, &id);
                 ctx.toast(Some(Icon::Check), tr("Theme added"))
             }
-            None => ctx.toast(Some(Icon::Warning), tr("This file has no Mystify theme in it")),
+            None => ctx.toast(Some(Icon::Warning), tr("This file has no Kantify theme in it")),
         }
     }
     /// Makes a theme that starts with the look of now.

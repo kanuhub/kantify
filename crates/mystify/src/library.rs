@@ -135,7 +135,7 @@ pub fn item_line(i: &LibraryItem) -> String {
         }
     });
     let more = count.as_deref().unwrap_or(&i.subtitle);
-    // Spotify repeats the kind for artists, in English whichever language Mystify speaks.
+    // Spotify repeats the kind for artists, in English whichever language Kantify speaks.
     let more = if more == kind || more == raw_kind || !readable(more) { "" } else { i18n::label(more) };
     [kind, more].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(if css::spotify() { " • " } else { ", " })
 }

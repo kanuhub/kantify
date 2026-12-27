@@ -1,4 +1,4 @@
-//! What Mystify adds to the home page.
+//! What Kantify adds to the home page.
 use super::*;
 
 #[tokio::test(flavor = "multi_thread")]

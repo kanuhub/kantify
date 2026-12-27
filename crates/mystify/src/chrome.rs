@@ -49,7 +49,7 @@ pub fn show_minimized(w: &Window) {
 #[cfg(any(windows, target_os = "macos"))]
 static ZOOM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(100);
 
-/// How far a page stays below the top of the window. `own` is the room for the controls Mystify
+/// How far a page stays below the top of the window. `own` is the room for the controls Kantify
 /// draws itself. macOS lays its title bar over the page instead, equally tall at any zoom.
 #[cfg(not(target_os = "macos"))]
 pub fn top_inset(own: f32) -> f32 {
@@ -321,7 +321,7 @@ pub fn strip(ctx: &mut Context, maximized: bool, native: bool) -> Option<Action>
     text(
         &mut ui,
         rect(24., 7., 100., 26.),
-        "Mystify",
+        "Kantify",
         13.,
         Weight::Bold,
         text_color(),

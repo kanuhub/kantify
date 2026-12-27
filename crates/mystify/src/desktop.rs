@@ -176,7 +176,7 @@ impl Desk {
             self.save();
             ui.ctx.request_repaint();
         }
-        settings::setting_hint(ui, tr("The window becomes glass over your desktop. Screenshots and screen sharing leave Mystify out while this is on."));
+        settings::setting_hint(ui, tr("The window becomes glass over your desktop. Screenshots and screen sharing leave Kantify out while this is on."));
         if !self.extra.desktop.on {
             return;
         }

@@ -1,4 +1,4 @@
-//! Sections that Mystify adds to the home page. They stand among those of Spotify, so the
+//! Sections that Kantify adds to the home page. They stand among those of Spotify, so the
 //! listener can move and hide them the same way.
 use super::*;
 

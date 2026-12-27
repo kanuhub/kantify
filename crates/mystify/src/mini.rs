@@ -654,7 +654,7 @@ pub fn draw(
     let a=ctx.screen;
     let compact=if snapshot.lyrics.open {rect(a.left(),a.top(),a.width(),LYRICS_HEADER_H.min(a.height()))} else {a};
     let l=layout(compact);
-    // The regular Mystify palette, custom CSS and device-local Glass
+    // The regular Kantify palette, custom CSS and device-local Glass
     // settings now feed the mini player exactly as they do the main shell.
     if !snapshot.desktop {background_bleed(ctx,glow,0x8056fa,64.);}
     let cover=l.shape==MiniShape::Cover;
@@ -1324,7 +1324,7 @@ mod tests {
             event_loop::EventLoop, platform::windows::EventLoopBuilderExtWindows,
         };
         let event_loop = EventLoop::builder().with_any_thread(true).build().unwrap();
-        let attrs = Window::default_attributes().with_title("Mystify mini geometry test")
+        let attrs = Window::default_attributes().with_title("Kantify mini geometry test")
             .with_decorations(false).with_active(false)
             .with_inner_size(LogicalSize::new(900., 600.))
             .with_min_inner_size(LogicalSize::new(NORMAL_MIN_W, NORMAL_MIN_H));
@@ -1374,7 +1374,7 @@ mod tests {
             since:Instant, original:Option<Placement>, above:F }
         impl<F:Fn(&Window)->bool> ApplicationHandler for Native<F> {
             fn resumed(&mut self,el:&ActiveEventLoop) {
-                let attrs=Window::default_attributes().with_title("Mystify mini native QA")
+                let attrs=Window::default_attributes().with_title("Kantify mini native QA")
                     .with_inner_size(LogicalSize::new(900.,600.))
                     .with_min_inner_size(LogicalSize::new(760.,540.))
                     .with_visible(true);

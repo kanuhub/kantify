@@ -1642,12 +1642,12 @@ impl Desk {
             Some(t) => {
                 let artists = t.artist_names.trim();
                 if artists.is_empty() {
-                    format!("Mystify — {}", t.title)
+                    format!("Kantify — {}", t.title)
                 } else {
-                    format!("Mystify — {} — {}", t.title, artists)
+                    format!("Kantify — {} — {}", t.title, artists)
                 }
             }
-            None => "Mystify".into(),
+            None => "Kantify".into(),
         };
         tray::status(&tip, a.is_playing());
     }
