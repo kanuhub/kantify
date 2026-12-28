@@ -12,6 +12,10 @@ pub const OWN_FRAME: bool = !cfg!(target_os = "macos");
 #[derive(Clone, Default)]
 struct Joined(Option<Vec<Rect>>);
 
+/// The part of a joined bar where holding and dragging moves the window, whatever lies there.
+#[derive(Clone, Copy, Default)]
+struct Grab(Option<Rect>);
+
 /// Native hit tests cannot reach the context, so they get a copy of those parts.
 #[cfg(windows)]
 static JOINED: std::sync::Mutex<Option<Vec<Rect>>> = std::sync::Mutex::new(None);
@@ -26,7 +30,8 @@ pub fn unjoin() {
         *j = None;
     }
 }
-pub fn join(ctx: &mut Context, drag: Vec<Rect>) {
+pub fn join(ctx: &mut Context, drag: Vec<Rect>, grab: Option<Rect>) {
+    ctx.set(Id::new("chrome-grab"), Grab(grab));
     ctx.set(Id::new("chrome-joined"), Joined(Some(drag)));
 }
 
@@ -350,6 +355,13 @@ fn frame(ui: &mut Ui, maximized: bool, joined: Option<&[Rect]>) -> Option<Action
     (!maximized).then(|| edges(ui, size)).flatten()
 }
 
+/// A press that began in `area` and has left the spot. Short of that it stays a click.
+fn travelled(ui: &Ui, area: Rect) -> bool {
+    let input = &ui.ctx.input;
+    let from = input.press_origin;
+    input.down && area.contains(from) && input.pointer.is_some_and(|p| (p - from).length() > 4.)
+}
+
 /// Resizing by the edges of a window without native hit tests.
 fn edges(ui: &mut Ui, size: Vec2) -> Option<Action> {
     let from = ui.ctx.input.press_origin;
@@ -385,6 +397,8 @@ pub fn strip(ctx: &mut Context, maximized: bool, native: bool) -> Option<Action>
     let mut ui = Ui::new(ctx, layer, id, a);
     let joined = ui.ctx.try_get::<Joined>(Id::new("chrome-joined")).and_then(|j| j.0);
     ui.ctx.set(Id::new("chrome-joined"), Joined(None));
+    let grab = ui.ctx.try_get::<Grab>(Id::new("chrome-grab")).and_then(|g| g.0);
+    ui.ctx.set(Id::new("chrome-grab"), Grab(None));
     #[cfg(windows)]
     if let Ok(mut j) = JOINED.lock() {
         j.clone_from(&joined);
@@ -394,6 +408,9 @@ pub fn strip(ctx: &mut Context, maximized: bool, native: bool) -> Option<Action>
     } else {
         frame(&mut ui, maximized, joined.as_deref())
     };
+    if action.is_none() && grab.is_some_and(|g| travelled(&ui, g)) {
+        action = Some(Action::Move);
+    }
     let bar = if joined.is_some() {
         // In the middle of the navigation bar, inside its frame.
         rect(a.right() - BUTTONS - 16., 20., BUTTONS, 26.)
@@ -606,6 +623,27 @@ mod tests {
         frame_at(&mut c, 2., false, &[at(713., 20.)]);
         frame_at(&mut c, 2.1, false, &[E::PointerDown]);
         assert_eq!(frame_at(&mut c, 2.2, false, &[E::PointerUp]), Some(Action::Minimize));
+    }
+
+    #[test]
+    fn a_grabbed_bar_clicks_and_moves() {
+        let mut c = Context::new();
+        let at = |x, y| E::PointerMoved(vec2(x, y));
+        let bar = rect(0., 0., 600., 60.);
+        let run = |c: &mut Context, time, ev: &[E]| {
+            join(c, Vec::new(), Some(bar));
+            frame_at(c, time, false, ev)
+        };
+        run(&mut c, 0., &[]);
+        // A click that stays on its spot is left to what lies under it.
+        assert_eq!(run(&mut c, 1., &[at(300., 30.), E::PointerDown]), None);
+        assert_eq!(run(&mut c, 1.1, &[at(302., 30.), E::PointerUp]), None);
+        assert_eq!(run(&mut c, 2., &[E::PointerDown]), None);
+        assert_eq!(run(&mut c, 2.1, &[at(330., 34.)]), Some(Action::Move));
+        assert!(!c.input.down);
+        // Outside the bar nothing moves.
+        assert_eq!(run(&mut c, 3., &[at(300., 200.), E::PointerDown]), None);
+        assert_eq!(run(&mut c, 3.1, &[at(360., 210.)]), None);
     }
 
     #[test]

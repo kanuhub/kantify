@@ -2,6 +2,12 @@
 
 La versión más nueva va arriba. Su texto es la descripción del release.
 
+## v1.2.2
+
+### Cambios
+- La ventana se puede arrastrar desde cualquier parte de la barra superior, menos desde sus botones de minimizar, maximizar y cerrar.
+- El buscador ocupa todo el espacio libre de la barra y ya no tiene un recuadro propio.
+
 ## v1.2.1
 
 ### Correcciones

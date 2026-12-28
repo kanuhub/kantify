@@ -10,6 +10,11 @@ async fn terminal_look_pictures() {
     w.desk().v.pane = Pane::Details;
     w.go(Route::home()).await;
     w.save("t-home");
+    let field = w.desk().v.search_rect;
+    w.press(field.center());
+    w.wait().await;
+    w.save("t-search");
+    w.host.ctx.set_focus(None);
     w.go(list("m_road")).await;
     w.save("t-playlist");
     w.desk().v.pane = Pane::Queue;

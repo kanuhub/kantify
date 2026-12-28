@@ -470,7 +470,8 @@ impl Desk {
                 let x = start + 94.;
                 // Where the buttons at the right begin.
                 let end = if joined { w - gap - chrome::BUTTONS - 50. } else { w - 54. };
-                let field = (w * 0.36).clamp(220., 474.).min(end - 202. - x - 64.).max(120.);
+                // The least the field takes. It grows over what the icons leave free.
+                let field = (end - 202. - x - 64.).clamp(120., 220.);
                 let b = sub(a, x, 9., 48., 48.);
                 let (r, h) = hit(ui, "Home", b, tr("Home"));
                 let on = matches!(self.route, Route::Home(_));
@@ -480,20 +481,6 @@ impl Desk {
                 if r.clicked() {
                     self.visit(Route::home())
                 }
-                ui.in_rect("find", sub(a, x + 56., 9., field, 48.), |ui| {
-                    let usual = std::mem::replace(&mut ui.ctx.theme.control_height, 48.);
-                    // The field has no face of its own on the bar.
-                    let face = ui.ctx.theme.regular;
-                    ui.ctx.theme.regular.tint = Some(css::active().bg_top.unwrap_or(Color::BLACK));
-                    ui.ctx.theme.regular.shadow = 0.;
-                    self.search_box(ui, field, tr("What do you want to play?"));
-                    ui.ctx.theme.regular = face;
-                    ui.ctx.theme.control_height = usual
-                });
-                let search = self.v.search_rect;
-                let over = self.v.searching || ui.ctx.input.pointer.is_some_and(|p| search.contains(p));
-                let lit = ui.ctx.animate_bool(Id::new("search-lit"), over && terminal, Tuning::SNAP).clamp(0., 1.);
-                ui.painter().stroke(search, 2., 1., accent_color().fade(lit));
                 (x, field, end)
             } else {
                 self.history_buttons(ui, sub(a, 12., 16., 72., 32.));
@@ -555,14 +542,39 @@ impl Desk {
                 }
                 ui.enabled = old
             }
+            let mut right_of_search = right_of_search;
+            if terminal {
+                let left = start + 94. + 56.;
+                let field = (x - 8. - left).max(120.);
+                right_of_search = left + field;
+                ui.in_rect("find", sub(a, left, 9., field, 48.), |ui| {
+                    let usual = std::mem::replace(&mut ui.ctx.theme.control_height, 48.);
+                    // No box of its own: the frame of the bar is the only one.
+                    let face = ui.ctx.theme.regular;
+                    let ring = std::mem::replace(&mut ui.ctx.theme.focus_ring, false);
+                    ui.ctx.theme.regular.tint = Some(css::active().bg_top.unwrap_or(Color::BLACK));
+                    ui.ctx.theme.regular.shadow = 0.;
+                    self.search_box(ui, field, tr("What do you want to play?"));
+                    ui.ctx.theme.regular = face;
+                    ui.ctx.theme.focus_ring = ring;
+                    ui.ctx.theme.control_height = usual
+                });
+            }
             if joined && shown > 0.5 {
                 // The window moves by the empty parts of the bar and the margin above it.
                 let empty = |from: f32, to: f32| Rect { min: vec2(from, a.top()), max: vec2(to.max(from), a.bottom() - 6.) };
-                chrome::join(ui.ctx, vec![
+                let buttons = a.right() - gap - chrome::BUTTONS - 16.;
+                let areas = vec![
                     rect(a.left(), a.top(), w, 10.),
                     empty(a.left(), a.left() + start),
-                    empty(a.left() + right_of_search + 8., a.left() + x - 4.),
-                ]);
+                    empty(a.left() + right_of_search + 2., a.left() + x - 2.),
+                    empty(a.left() + end + 34., buttons - 2.),
+                ];
+                // Everywhere else in the bar a click does its usual work, and a press that travels
+                // moves the window. Typed text can still be selected with the mouse.
+                let selecting = self.v.searching && !self.v.query.is_empty() && self.v.search_rect.contains(ui.ctx.input.press_origin);
+                let grab = (!selecting).then(|| empty(a.left(), buttons));
+                chrome::join(ui.ctx, areas, grab);
             }
         })
     }
