@@ -2,6 +2,11 @@
 
 La versión más nueva va arriba. Su texto es la descripción del release.
 
+## v1.2.1
+
+### Correcciones
+- La app ya no se cierra al ampliar una carátula que no es exactamente cuadrada.
+
 ## v1.2.0
 
 ### Adiciones

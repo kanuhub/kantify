@@ -2725,9 +2725,19 @@ pub fn artwork_uv(frame: Rect, aspect: f32, zoom: f32, pan: Vec2) -> Rect {
     let dy = if frame.height() > 1.0 { -clamped.y / (frame.height() * z) * base_h } else { 0.0 };
     let min_x_lo = (1.0 - base_w) * 0.5;
     let min_y_lo = (1.0 - base_h) * 0.5;
-    let min_x = (0.5 - w * 0.5 + dx).clamp(min_x_lo, min_x_lo + base_w - w);
-    let min_y = (0.5 - h * 0.5 + dy).clamp(min_y_lo, min_y_lo + base_h - h);
+    let min_x = (0.5 - w * 0.5 + dx).clamp(min_x_lo, min_x_lo + (base_w - w));
+    let min_y = (0.5 - h * 0.5 + dy).clamp(min_y_lo, min_y_lo + (base_h - h));
     rect(min_x, min_y, w, h)
+}
+
+#[test]
+fn artwork_uv_accepts_covers_that_are_not_quite_square() {
+    let frame = rect(0., 0., 500., 500.);
+    for px in 300..=3000 {
+        let side = px as f32;
+        artwork_uv(frame, (side - 1.) / side, 1., Vec2::ZERO);
+        artwork_uv(frame, (side + 1.) / side, 1., Vec2::ZERO);
+    }
 }
 
 #[test]

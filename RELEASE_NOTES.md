@@ -1,4 +1,4 @@
-# Kantify 1.2.0
+# Kantify 1.2.1
 
 ## What's new
 
