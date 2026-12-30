@@ -11,7 +11,7 @@ use mystify_proto::endpoints::*;
 use mystify_proto::{DESKTOP_VERSION, USER_AGENT as DESKTOP_USER_AGENT};
 use mystify_audio::{GrowingAudio, Loudness};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -138,9 +138,18 @@ impl AudioQuality {
 }
 
 static AUDIO_QUALITY: AtomicU8 = AtomicU8::new(AudioQuality::Auto as u8);
+static ACCOUNT_FREE: AtomicBool = AtomicBool::new(false);
 
 pub fn audio_quality() -> AudioQuality {
     AudioQuality::from_repr(AUDIO_QUALITY.load(Ordering::Relaxed))
+}
+
+pub fn set_account_free(free: bool) {
+    ACCOUNT_FREE.store(free, Ordering::Relaxed);
+}
+
+pub fn account_free() -> bool {
+    ACCOUNT_FREE.load(Ordering::Relaxed)
 }
 
 pub fn set_audio_quality(quality: AudioQuality) {
@@ -199,10 +208,18 @@ fn shared_format_access() -> &'static Mutex<FormatAccess> {
     CACHE.get_or_init(|| Mutex::new(FormatAccess::default()))
 }
 
-/// Forgets which formats the account may play. Needed when the account changes.
+/// Forgets which formats the account may play, along with cached client tokens
+/// and rate-limit cooldowns. Needed when signing out or switching accounts.
 pub fn reset_format_access() {
+    ACCOUNT_FREE.store(false, Ordering::Relaxed);
     if let Ok(mut access) = shared_format_access().lock() {
         *access = FormatAccess::default();
+    }
+    if let Ok(mut cooldown) = shared_license_cooldown().lock() {
+        *cooldown = None;
+    }
+    if let Ok(mut token) = shared_client_token().lock() {
+        *token = None;
     }
 }
 
@@ -222,13 +239,19 @@ struct FormatAccess {
 }
 
 impl FormatAccess {
-    /// Best format first, refused formats at the end.
+    /// Best format first, refused formats at the end. On free accounts,
+    /// Premium-only formats (FLAC / Ogg 320) are tried after 160/96 kbps so we
+    /// don't burn PlayPlay license quota on guaranteed 403s.
     fn order(&self, quality: AudioQuality, files: Vec<AudioFileEntry>) -> Vec<AudioFileEntry> {
+        let free = account_free();
         let mut files: Vec<_> = files
             .into_iter()
             .filter(|f| quality.rank(f.format).is_some())
             .collect();
-        files.sort_by_key(|f| (self.is_refused(f.format), quality.rank(f.format)));
+        files.sort_by_key(|f| {
+            let premium_only = free && matches!(f.format, 22 | 16 | 2);
+            (premium_only, self.is_refused(f.format), quality.rank(f.format))
+        });
         files
     }
 
@@ -406,11 +429,16 @@ impl SpClient {
 
     fn license_rate_limited(&self) -> SpotifyError {
         if let Ok(mut guard) = shared_license_cooldown().lock() {
-            *guard = Some(Instant::now() + Duration::from_secs(60));
+            *guard = Some(Instant::now() + Duration::from_secs(30));
         }
+        let body = if account_free() {
+            "PlayPlay license endpoint rate-limited this free-account session (HTTP 429); try High/Normal quality or wait a minute"
+        } else {
+            "PlayPlay license endpoint rate-limited this session; try again in a minute"
+        };
         SpotifyError::Status {
             status: 429,
-            body: "PlayPlay license endpoint rate-limited this session; try again in a minute".into(),
+            body: body.into(),
         }
     }
 
@@ -1761,5 +1789,22 @@ mod tests {
         }
         assert!(got == body);
         assert_eq!(*seen.lock().unwrap(), ["0-", "120000-"]);
+    }
+
+    #[test]
+    fn free_account_tries_160_and_96_before_premium_formats() {
+        let files = vec![
+            AudioFileEntry { file_id: "flac24".into(), format: 22, size_hint: 0 },
+            AudioFileEntry { file_id: "flac16".into(), format: 16, size_hint: 0 },
+            AudioFileEntry { file_id: "ogg320".into(), format: 2, size_hint: 0 },
+            AudioFileEntry { file_id: "ogg160".into(), format: 1, size_hint: 0 },
+            AudioFileEntry { file_id: "ogg96".into(), format: 0, size_hint: 0 },
+        ];
+        set_account_free(true);
+        let ordered = FormatAccess::default().order(AudioQuality::Lossless, files);
+        set_account_free(false);
+        let formats: Vec<u32> = ordered.iter().map(|f| f.format).collect();
+        assert_eq!(formats[0], 1, "free accounts must try Ogg 160 first");
+        assert_eq!(formats[1], 0, "then Ogg 96 before Premium formats");
     }
 }

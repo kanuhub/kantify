@@ -75,15 +75,30 @@ fn remote_image_url(raw: &str) -> Option<String> {
 }
 
 fn remote_track_fallback(rt: &connect::RemoteTrackView, duration_ms: u64) -> Track {
+    if local_files::is_local_uri(&rt.uri) {
+        if let Some(file) = local_files::file_for_uri(&rt.uri) {
+            return file.as_track();
+        }
+    }
+    let parsed_local = if local_files::is_local_uri(&rt.uri) {
+        local_files::parse_local_uri(&rt.uri)
+    } else {
+        None
+    };
     let meta = &rt.metadata;
     let pick = |keys: &[&str]| {
         keys.iter()
             .find_map(|k| meta.get(*k).filter(|v| !v.is_empty()).cloned())
     };
-    let title =
-        pick(&["title", "name", "track_name"]).unwrap_or_else(|| tr("Loading track…").into());
-    let artist_names = pick(&["artist_name", "artist_names", "artist"]).unwrap_or_default();
-    let album_title = pick(&["album_title", "album_name"]).unwrap_or_default();
+    let title = pick(&["title", "name", "track_name"])
+        .or_else(|| parsed_local.as_ref().map(|p| p.title.clone()).filter(|s| !s.is_empty()))
+        .unwrap_or_else(|| tr("Loading track…").into());
+    let artist_names = pick(&["artist_name", "artist_names", "artist"])
+        .or_else(|| parsed_local.as_ref().map(|p| p.artist.clone()).filter(|s| !s.is_empty()))
+        .unwrap_or_default();
+    let album_title = pick(&["album_title", "album_name"])
+        .or_else(|| parsed_local.as_ref().map(|p| p.album.clone()).filter(|s| !s.is_empty()))
+        .unwrap_or_default();
     let album_uri = if rt.album_uri.is_empty() {
         pick(&["album_uri"]).unwrap_or_default()
     } else {
@@ -94,7 +109,7 @@ fn remote_track_fallback(rt: &connect::RemoteTrackView, duration_ms: u64) -> Tra
     } else {
         rt.artist_uri.clone()
     };
-    let album = (!album_uri.is_empty()).then(|| AlbumRef {
+    let album = (!album_uri.is_empty() || !album_title.is_empty()).then(|| AlbumRef {
         uri: album_uri,
         name: album_title,
     });
@@ -117,6 +132,7 @@ fn remote_track_fallback(rt: &connect::RemoteTrackView, duration_ms: u64) -> Tra
     }
     let duration = pick(&["duration"])
         .and_then(|v| v.parse::<u64>().ok())
+        .or_else(|| parsed_local.as_ref().map(|p| p.duration_ms).filter(|d| *d > 0))
         .unwrap_or(duration_ms);
     Track {
         uri: rt.uri.clone(),
@@ -250,6 +266,7 @@ pub(crate) struct PreloadedDesk {
     serial: u64,
     restore: Option<Route>,
     needs_save: bool,
+    net_ctl: Option<tokio::sync::watch::Sender<worker::NetSignal>>,
 }
 
 impl PreloadedDesk {
@@ -304,6 +321,17 @@ impl PreloadedDesk {
         mystify_core::spclient::set_audio_quality(extra.audio_quality);
         let cached_access = extra.dj_access;
         let skin = extra.skin.unwrap_or_default();
+        crate::crash::record(
+            "startup",
+            format!(
+                "skin={skin:?} graphics={:?} eco={} desktop_glass={} custom_css={} extensions={}",
+                extra.graphics,
+                extra.eco,
+                extra.desktop.on,
+                extra.custom_css,
+                extra.extensions.len()
+            ),
+        );
         let account = s.username().unwrap_or_default();
         let (tx, rx) = mpsc::channel();
         let cache_limit_bytes = prefs.audio_cache_limit_mb.clamp(64, 16384) * 1024 * 1024;
@@ -318,6 +346,7 @@ impl PreloadedDesk {
             tracks: Default::default(),
             show_sort: Arc::new(std::sync::Mutex::new(extra.show_sort.clone())),
             cache: cache.clone(),
+            net_online: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         };
         let manifest = OfflineManifest::default_path();
         // Load themes, offline manifest, and cached Home + Library pages concurrently so
@@ -359,6 +388,13 @@ impl PreloadedDesk {
                 .await;
             });
         }
+        let net_ctl = if !cfg!(test) {
+            let (tx, rx) = tokio::sync::watch::channel(worker::NetSignal::default());
+            jobs.spawn_connectivity_monitor(rx);
+            Some(tx)
+        } else {
+            None
+        };
         let player = Player::spawn_with(s.clone(), cache);
         extra.everyday.configure_player(&player, &account, extra.no_local_history);
         let audio = player.snapshot();
@@ -445,6 +481,7 @@ impl PreloadedDesk {
             serial,
             restore,
             needs_save: language_first || new_id || search_history_migrated || close_migrated,
+            net_ctl,
         }
     }
 }
@@ -510,6 +547,7 @@ impl Desk {
         };
         d.v.connect = d.connect.snapshot();
         d.v.restore = p.restore;
+        d.v.net_ctl = p.net_ctl;
         d.restore_interface();
         if p.needs_save {
             d.save();
@@ -684,6 +722,16 @@ impl Desk {
     pub fn shutdown(&mut self, ctx: &mut Context) {
         // Signing out stops playback but keeps the listening position for the
         // same account, just like closing and reopening the app.
+        if let Some(ctl) = &self.v.net_ctl {
+            ctl.send_if_modified(|s| {
+                if s.stop {
+                    false
+                } else {
+                    s.stop = true;
+                    true
+                }
+            });
+        }
         self.save();
         self.extensions.close();
         self.history_log.close();
@@ -721,6 +769,30 @@ impl Desk {
         if matches!(r, Route::Extensions(_)) {
             self.extensions.scanned = None;
             return;
+        }
+        if self.v.offline {
+            match &r {
+                Route::Item(u, _) => {
+                    if let Some(p) = self.downloads.get(u) {
+                        self.errors.remove(&r);
+                        self.loading.remove(&r);
+                        self.pages.insert(r, Arc::new(Page::List(p.to_page())));
+                        return;
+                    }
+                }
+                Route::Library(f) if f.is_empty() => {
+                    self.errors.remove(&r);
+                    self.loading.remove(&r);
+                    self.pages.insert(r, Arc::new(Page::Library(self.downloads.library())));
+                    self.v.found = Default::default();
+                    return;
+                }
+                Route::Lyrics(u) if !local_files::is_local_uri(u) => {
+                    self.loading.remove(&r);
+                    return;
+                }
+                _ => {}
+            }
         }
         if is_refreshable_playlist(&r) {
             self.v.playlist_refreshed.insert(r.clone(), Instant::now());
@@ -778,6 +850,7 @@ impl Desk {
             return;
         }
         if r != self.route {
+            crate::crash::record("route", r.kind_label());
             self.v.past.push(self.route.clone());
             self.v.forward.clear();
             self.switch(r)
@@ -1128,6 +1201,8 @@ impl Desk {
             self.likes.contains(u)
         } else if u.starts_with("spotify:episode:") && self.likes.contains(u) {
             true
+        } else if local_files::is_local_uri(u) {
+            self.likes.contains(u)
         } else {
             self.pages.iter().any(|(r, p)| {
                 matches!(r, Route::Library(_))
@@ -1212,7 +1287,8 @@ impl Desk {
     }
 
     fn active_remote_id(&self, local: &PlayerState) -> Option<String> {
-        if self.extra.no_connect || !self.v.connect.enabled || !self.v.connect.connected {
+        // The local queue drives DLNA even though the local audio output is paused.
+        if self.v.casting.upnp.is_active() || self.extra.no_connect || !self.v.connect.enabled || !self.v.connect.connected {
             return None;
         }
         let cluster = self.v.connect.cluster.as_ref()?;
@@ -1344,6 +1420,19 @@ impl Desk {
         let Some(cluster) = &self.v.connect.cluster else { return };
         let from = cluster.active_device_id.clone();
         if from.is_empty() || to.is_empty() || from == to {
+            return;
+        }
+        if from == self.v.connect.local_id
+            && self
+                .local
+                .now_playing
+                .as_ref()
+                .is_some_and(|t| local_files::is_local_uri(&t.uri))
+        {
+            ctx.toast(
+                Some(Icon::Info),
+                tr("Local files can only play on this computer."),
+            );
             return;
         }
         let paused = if from == self.v.connect.local_id {
@@ -1888,14 +1977,20 @@ impl Desk {
         }
     }
     pub fn tick(&mut self, ctx: &mut Context) {
+        if !self.player.has_waker() {
+            if let Some(waker) = ctx.waker() {
+                self.player.set_waker(move || waker.wake());
+            }
+        }
+        self.set_net_paused(false);
         #[cfg(windows)]
         setup::handoff(ctx, &mut self.setup_child);
         if self.v.loading_since.is_none() && self.loading.contains_key(&self.route) {
             self.v.loading_since = Some(ctx.time);
         }
-        self.sync_connect(ctx);
         let local = self.player.snapshot();
         self.local = local.clone();
+        self.sync_connect(ctx);
         self.mix_tick();
         let remote_id = self.active_remote_id(local.as_ref());
         if remote_id.is_some() && self.v.connect_remote.is_empty() && local.ab_repeat != mystify_player::AbRepeat::Off {
@@ -1986,6 +2081,7 @@ impl Desk {
         self.v.error_serial = self.local.error_serial;
         let Some(error) = self.local.error.as_deref() else { return };
         let code = playback_reason(error);
+        crate::crash::record_error("playback", format!("{code}: {error}"));
         let message = friendly(error);
         let label = if error.contains("http status 5") {
             format!("Spotify error ({code}). Try again later.")
@@ -2021,11 +2117,11 @@ impl Desk {
         } else if busy {
             35
         } else if !self.audio.is_playing() {
-            if ctx.input.focused { 2000 } else { 3000 }
+            if ctx.input.focused { 2000 } else { 5000 }
+        } else if !ctx.input.focused {
+            1000
         } else if self.v.expanded || self.v.lyrics_open || matches!(self.v.pane, Pane::Lyrics | Pane::Details) {
-            if ctx.input.focused { 125 } else { 250 }
-        } else if ctx.input.focused {
-            200
+            125
         } else {
             500
         })
@@ -2118,8 +2214,14 @@ impl Desk {
             self.v.media_error = m.sync(&self.audio).is_err()
         }
         if self.v.fullscreen != w.fullscreen().is_some() {
-            chrome::native_frame(w, !self.v.fullscreen);
-            w.set_fullscreen(self.v.fullscreen.then_some(Fullscreen::Borderless(None)))
+            if self.v.fullscreen {
+                w.set_fullscreen(Some(Fullscreen::Borderless(None)));
+                chrome::native_frame(w, false);
+                chrome::snap_fullscreen(w);
+            } else {
+                w.set_fullscreen(None);
+                chrome::native_frame(w, true);
+            }
         }
     }
 }
@@ -2178,5 +2280,35 @@ mod tests {
                 "spotify:artist:y"
             ]
         );
+    }
+
+    #[test]
+    fn remote_track_fallback_parses_local_uri_without_metadata() {
+        let rt = crate::connect::RemoteTrackView {
+            uri: "spotify:local:Daft+Punk:Discovery:One+More+Time:320".into(),
+            ..Default::default()
+        };
+        let track = super::remote_track_fallback(&rt, 0);
+        assert_eq!(track.title, "One More Time");
+        assert_eq!(track.artist_names, "Daft Punk");
+        assert_eq!(track.album.as_ref().map(|a| a.name.as_str()), Some("Discovery"));
+        assert_eq!(track.duration_ms, 320_000);
+    }
+
+    #[test]
+    fn remote_track_fallback_prefers_metadata_over_local_uri() {
+        let mut metadata = std::collections::HashMap::new();
+        metadata.insert("title".into(), "Custom Title".into());
+        metadata.insert("artist_name".into(), "Custom Artist".into());
+        let rt = crate::connect::RemoteTrackView {
+            uri: "spotify:local:Daft+Punk:Discovery:One+More+Time:320".into(),
+            metadata,
+            ..Default::default()
+        };
+        let track = super::remote_track_fallback(&rt, 0);
+        assert_eq!(track.title, "Custom Title");
+        assert_eq!(track.artist_names, "Custom Artist");
+        assert_eq!(track.album.as_ref().map(|a| a.name.as_str()), Some("Discovery"));
+        assert_eq!(track.duration_ms, 320_000);
     }
 }

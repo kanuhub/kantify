@@ -424,6 +424,10 @@ fn liquid_panel(home: Rect, target: Rect, above: bool, t: f32) -> (Rect, f32, f3
 
 impl Desk {
     fn dj_load(&mut self, ctx: &mut Context, more: bool, prompt: Option<String>) {
+        if self.v.offline {
+            ctx.toast(Some(Icon::WarningCircle), tr("DJ X is unavailable offline."));
+            return;
+        }
         let cursor = if more { self.dj.next.clone() } else { None };
         if !more {
             if prompt
@@ -676,6 +680,9 @@ impl Desk {
         self.save();
     }
     pub fn open_dj(&mut self) {
+        if self.v.offline {
+            return;
+        }
         self.dj.open = true;
         self.dj.opened_this_frame = true;
         self.v.search_history_open = false;
@@ -683,6 +690,10 @@ impl Desk {
     }
     /// A DJ card or link opens the DJ menu, or says why this account cannot use it.
     pub fn open_dj_checked(&mut self, ctx: &mut Context) {
+        if self.v.offline {
+            ctx.toast(Some(Icon::WarningCircle), tr("DJ X is unavailable offline."));
+            return;
+        }
         if self.dj_access == Some(true) {
             self.open_dj();
         } else {
@@ -692,7 +703,7 @@ impl Desk {
             ctx.toast(Some(Icon::Warning), tr(mystify_core::dj::UNAVAILABLE));
         }
     }
-    fn dj_close(&mut self) {
+    pub(crate) fn dj_close(&mut self) {
         self.dj.open = false;
         self.dj.editing = false;
         self.dj.opened_this_frame = false;
@@ -941,18 +952,24 @@ impl Desk {
         ui.enabled = true;
         ui.clip = Rect::EVERYTHING;
         ui.mask = 0;
-        ui.opacity = 1.;
-        let (r, hov) = hit(&mut ui, "dj", home, tr("Spotify DJ"));
+        let offline = self.v.offline;
+        ui.opacity = if offline { 0.38 } else { 1. };
+        let label = if offline {
+            tr("DJ X is unavailable offline.")
+        } else {
+            tr("Spotify DJ")
+        };
+        let (r, hov) = hit(&mut ui, "dj", home, label);
         let down = press(&mut ui, &r);
-        let visual = home.shrink(down * 2.);
+        let visual = if offline { home } else { home.shrink(down * 2.) };
         ui.painter().gradient(
             visual,
             Corner::Capsule,
-            Color::hex(0x398dff).fade(0.36 * lit * (1. - fuse / 36.)),
-            Color::hex(0x0350aa).fade(0.55 * lit * (1. - fuse / 36.)),
+            Color::hex(0x398dff).fade(if offline { 0. } else { 0.36 * lit * (1. - fuse / 36.) }),
+            Color::hex(0x0350aa).fade(if offline { 0. } else { 0.55 * lit * (1. - fuse / 36.) }),
             vec2(0.3, 1.),
         );
-        if hov > 0.002 {
+        if !offline && hov > 0.002 {
             ui.painter()
                 .fill(visual, Corner::Capsule, Color::white(0.09 * hov));
         }
@@ -960,15 +977,17 @@ impl Desk {
             &mut ui,
             visual.center(),
             visual.width() - 2.,
-            motion,
-            level,
+            if offline { 0. } else { motion },
+            if offline { 0. } else { level },
         );
         ui.opacity = 1.;
         if r.hovered && !self.dj.open {
-            tooltip(ui.ctx, r.id, home, tr("Spotify DJ"));
+            tooltip(ui.ctx, r.id, home, label);
         }
         if r.clicked() {
-            if self.dj.open {
+            if offline {
+                ui.ctx.toast(Some(Icon::WarningCircle), tr("DJ X is unavailable offline."));
+            } else if self.dj.open {
                 self.dj_escape(ui.ctx)
             } else {
                 ui.ctx.set_focus(None);

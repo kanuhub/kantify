@@ -254,6 +254,11 @@ impl Desk {
                 },
                 tr("Delete"),
             ),
+            RemoveDownload(_, n) => (
+                tr("Remove download?"),
+                tf("Remove offline download for “{name}”?", &[("name", n)]),
+                tr("Remove"),
+            ),
             _ => (
                 tr("Clear audio cache?"),
                 tr("Downloaded audio will be fetched again as needed. Local files are kept.").into(),
@@ -268,6 +273,9 @@ impl Desk {
         *close = true;
         if let Delete(u, _) = m {
             return Some(Do::Change(Change::Delete(u.clone())));
+        }
+        if let RemoveDownload(u, _) = m {
+            return Some(Do::DownloadRemove(u.clone()));
         }
         self.jobs.cache(true);
         None

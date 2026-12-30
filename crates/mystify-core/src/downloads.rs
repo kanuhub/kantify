@@ -16,12 +16,23 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-pub fn canonical_uri(uri: &str) -> String {
+pub fn canonical_uri_str(uri: &str) -> &str {
     if uri == LIKED_SONGS_URI || uri == LIKED_SONGS_PLAYLIST_ID {
-        COLLECTION_TRACKS_URI.to_string()
+        COLLECTION_TRACKS_URI
     } else {
-        uri.to_string()
+        uri
     }
+}
+
+pub fn canonical_uri(uri: &str) -> String {
+    canonical_uri_str(uri).to_string()
+}
+
+fn is_downloadable_track(t: &Track) -> bool {
+    t.playable
+        && !t.uri.is_empty()
+        && t.uri.starts_with("spotify:")
+        && !crate::local_files::is_local_uri(&t.uri)
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -38,6 +49,7 @@ pub struct OfflinePlaylist {
     pub uids: Vec<String>,
     pub total_tracks: u64,
     pub total_ms: u64,
+    pub followers: u64,
 }
 
 impl From<&PlaylistPage> for OfflinePlaylist {
@@ -54,6 +66,7 @@ impl From<&PlaylistPage> for OfflinePlaylist {
             uids: p.uids.clone(),
             total_tracks: p.total_tracks,
             total_ms: p.total_ms,
+            followers: p.followers,
         }
     }
 }
@@ -76,6 +89,8 @@ impl OfflinePlaylist {
             } else {
                 self.tracks.iter().map(|t| t.duration_ms).sum()
             },
+            followers: self.followers,
+            collaborative: false,
         }
     }
 
@@ -84,14 +99,10 @@ impl OfflinePlaylist {
         let mut seen = HashSet::new();
         let mut out = Vec::new();
         for t in &self.tracks {
-            if !t.playable
-                || t.uri.is_empty()
-                || !t.uri.starts_with("spotify:")
-                || crate::local_files::is_local_uri(&t.uri)
-            {
+            if !is_downloadable_track(t) {
                 continue;
             }
-            if seen.insert(t.uri.clone()) {
+            if seen.insert(t.uri.as_str()) {
                 out.push(t.uri.clone());
             }
         }
@@ -188,9 +199,20 @@ pub fn export_file_path(dir: &Path, track: &Track, format: u32) -> PathBuf {
 #[serde(default)]
 pub struct OfflineManifest {
     pub playlists: HashMap<String, OfflinePlaylist>,
+    #[serde(skip)]
+    track_uris: HashSet<String>,
 }
 
 impl OfflineManifest {
+    fn rebuild_index(&mut self) {
+        self.track_uris.clear();
+        for playlist in self.playlists.values() {
+            for uri in playlist.download_uris() {
+                self.track_uris.insert(uri);
+            }
+        }
+    }
+
     pub fn default_path() -> PathBuf {
         user_data::data_dir().join("downloads.json")
     }
@@ -203,7 +225,11 @@ impl OfflineManifest {
     /// Only a missing file counts as empty.
     pub fn try_load(path: &Path) -> Result<Self, SpotifyError> {
         match std::fs::read(path) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Ok(bytes) => {
+                let mut manifest: Self = serde_json::from_slice(&bytes)?;
+                manifest.rebuild_index();
+                Ok(manifest)
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e.into()),
         }
@@ -236,15 +262,57 @@ impl OfflineManifest {
     }
 
     pub fn get(&self, uri: &str) -> Option<&OfflinePlaylist> {
-        let key = canonical_uri(uri);
+        let key = canonical_uri_str(uri);
         self.playlists
-            .get(&key)
+            .get(key)
             .or_else(|| self.playlists.get(uri))
+    }
+
+    pub fn contains_track(&self, uri: &str) -> bool {
+        !uri.is_empty() && self.track_uris.contains(uri)
+    }
+
+    /// Returns playable Spotify track URIs present in `page` that are not yet
+    /// saved in the offline snapshot of that playlist.
+    pub fn missing_download_uris(&self, page: &PlaylistPage) -> Vec<String> {
+        let Some(saved) = self.get(&page.uri) else {
+            return Vec::new();
+        };
+        let saved_uris: HashSet<&str> = saved
+            .tracks
+            .iter()
+            .filter(|t| is_downloadable_track(t))
+            .map(|t| t.uri.as_str())
+            .collect();
+        let mut seen = HashSet::new();
+        page.tracks
+            .iter()
+            .filter(|t| is_downloadable_track(t))
+            .filter(|t| seen.insert(t.uri.as_str()) && !saved_uris.contains(t.uri.as_str()))
+            .map(|t| t.uri.clone())
+            .collect()
+    }
+
+    /// Whether the online `page` differs from its saved offline snapshot
+    /// (title, track list, or order).
+    pub fn snapshot_differs(&self, page: &PlaylistPage) -> bool {
+        let Some(saved) = self.get(&page.uri) else {
+            return false;
+        };
+        if saved.title != page.title || saved.tracks.len() != page.tracks.len() {
+            return true;
+        }
+        saved
+            .tracks
+            .iter()
+            .zip(page.tracks.iter())
+            .any(|(a, b)| a.uri != b.uri)
     }
 
     pub fn insert(&mut self, mut playlist: OfflinePlaylist) {
         playlist.uri = canonical_uri(&playlist.uri);
         self.playlists.insert(playlist.uri.clone(), playlist);
+        self.rebuild_index();
     }
 
     pub fn remove_playlist_and_unpin(
@@ -257,6 +325,7 @@ impl OfflineManifest {
             .playlists
             .remove(&key)
             .or_else(|| self.playlists.remove(uri))?;
+        self.rebuild_index();
         let keep = self.referenced_pin_keys();
         for track in &removed.tracks {
             if track.uri.is_empty() {
@@ -298,7 +367,11 @@ impl OfflineManifest {
             let uris = playlist.download_uris();
             !uris.is_empty() && uris.iter().all(|u| cache.is_pinned(u))
         });
-        self.playlists.len() != before
+        let changed = self.playlists.len() != before;
+        if changed {
+            self.rebuild_index();
+        }
+        changed
     }
 
     /// Playlist entries shown in the library when Spotify cannot be reached.
@@ -491,6 +564,37 @@ mod tests {
         assert!(manifest.get("spotify:playlist:good").is_some());
         assert!(manifest.get("spotify:playlist:bad").is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn track_index_and_incremental_sync_detection_work() {
+        let mut manifest = OfflineManifest::default();
+        let initial = page(
+            "spotify:playlist:sync",
+            "Sync List",
+            vec![track("a", "A"), track("b", "B")],
+        );
+        manifest.insert(OfflinePlaylist::from(&initial));
+        assert!(manifest.contains_track("spotify:track:a"));
+        assert!(manifest.contains_track("spotify:track:b"));
+        assert!(!manifest.contains_track("spotify:track:c"));
+        assert!(manifest.missing_download_uris(&initial).is_empty());
+        assert!(!manifest.snapshot_differs(&initial));
+
+        let with_new = page(
+            "spotify:playlist:sync",
+            "Sync List",
+            vec![track("a", "A"), track("b", "B"), track("c", "C")],
+        );
+        assert_eq!(
+            manifest.missing_download_uris(&with_new),
+            vec!["spotify:track:c".to_string()]
+        );
+        assert!(manifest.snapshot_differs(&with_new));
+
+        let with_removed = page("spotify:playlist:sync", "Sync List", vec![track("a", "A")]);
+        assert!(manifest.missing_download_uris(&with_removed).is_empty());
+        assert!(manifest.snapshot_differs(&with_removed));
     }
 
     #[test]

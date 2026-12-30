@@ -150,18 +150,18 @@ pub async fn remove_from_library(
 }
 
 pub async fn like_tracks(api: &ApiClient, uris: &[String]) -> Result<(), SpotifyError> {
-    let (episode_uris, track_uris): (Vec<String>, Vec<String>) = uris
+    let (playlist_uris, track_uris): (Vec<String>, Vec<String>) = uris
         .iter()
         .cloned()
-        .partition(|u| u.starts_with("spotify:episode:"));
+        .partition(|u| u.starts_with("spotify:episode:") || crate::local_files::is_local_uri(u));
     if !track_uris.is_empty() {
         add_to_library(api, &track_uris, None).await?;
     }
-    if !episode_uris.is_empty() {
+    if !playlist_uris.is_empty() {
         add_to_playlist(
             api,
             crate::catalog::LIKED_SONGS_URI,
-            &episode_uris,
+            &playlist_uris,
             PlaylistPosition::Top,
             None,
         )
@@ -171,12 +171,30 @@ pub async fn like_tracks(api: &ApiClient, uris: &[String]) -> Result<(), Spotify
 }
 
 pub async fn unlike_tracks(api: &ApiClient, uris: &[String]) -> Result<(), SpotifyError> {
-    let (episode_uris, track_uris): (Vec<String>, Vec<String>) = uris
-        .iter()
-        .cloned()
-        .partition(|u| u.starts_with("spotify:episode:"));
+    let mut local_uris = Vec::new();
+    let mut episode_uris = Vec::new();
+    let mut track_uris = Vec::new();
+    for u in uris {
+        if crate::local_files::is_local_uri(u) {
+            local_uris.push(u.clone());
+        } else if u.starts_with("spotify:episode:") {
+            episode_uris.push(u.clone());
+        } else {
+            track_uris.push(u.clone());
+        }
+    }
     if !track_uris.is_empty() {
         remove_from_library(api, &track_uris).await?;
+    }
+    if !local_uris.is_empty() {
+        let items: Vec<Value> = local_uris.iter().map(|uri| json!({ "uri": uri })).collect();
+        let ops = vec![json!({
+            "kind": "REM",
+            "rem": { "itemsAsKey": true, "items": items }
+        })];
+        SpClient::new(api.clone())
+            .playlist_changes_json(crate::catalog::LIKED_SONGS_URI, &list_changes(ops))
+            .await?;
     }
     if !episode_uris.is_empty() {
         let pf = crate::Pathfinder::new(api.clone());

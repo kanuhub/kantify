@@ -8,6 +8,9 @@ const FRIENDS_UNFOCUSED_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 impl Desk {
     /// Triggers a background fetch of the listener's Friend Activity feed.
     pub fn refresh_friends(&mut self, force: bool) {
+        if self.v.offline {
+            return;
+        }
         if self.friends_loading {
             return;
         }
@@ -27,6 +30,16 @@ impl Desk {
 
     /// Renders the Friend Activity list inside the right side panel.
     pub fn friends_pane(&mut self, ui: &mut Ui) {
+        if self.v.offline {
+            state(
+                ui,
+                Icon::User,
+                tr("Offline"),
+                tr("Friend activity requires an internet connection."),
+                None,
+            );
+            return;
+        }
         let now_ms = session::now_ms();
         let interval = if ui.ctx.input.focused {
             FRIENDS_REFRESH_INTERVAL

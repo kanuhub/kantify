@@ -193,6 +193,8 @@ fn list(uri: &str, title: &str, owner: &str, description: &str, cover: Option<&s
         color: tracks.first().and_then(|t| t.color),
         uids: (0..tracks.len()).map(|i| format!("uid{i}")).collect(),
         total_tracks: tracks.len() as u64,
+        followers: 0,
+        collaborative: false,
         total_ms: tracks.iter().map(|t| t.duration_ms).sum(),
         tracks,
     })

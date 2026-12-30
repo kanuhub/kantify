@@ -79,6 +79,30 @@ fn downloadable_tracks(tracks: Vec<Track>) -> Vec<Track> {
 }
 
 impl Desk {
+    pub fn set_net_paused(&mut self, paused: bool) {
+        if let Some(ctl) = &self.v.net_ctl {
+            ctl.send_if_modified(|s| {
+                if s.paused == paused {
+                    false
+                } else {
+                    s.paused = paused;
+                    true
+                }
+            });
+        }
+    }
+
+    pub fn probe_connectivity(&self) {
+        if let Some(ctl) = &self.v.net_ctl {
+            ctl.send_modify(|s| {
+                s.paused = false;
+                s.probe_seq = s.probe_seq.wrapping_add(1);
+            });
+        } else {
+            self.jobs.check_connectivity();
+        }
+    }
+
     pub fn download_dir(&self) -> PathBuf {
         self.extra
             .download_dir
@@ -116,6 +140,10 @@ impl Desk {
         source: String,
         folder: Option<PathBuf>,
     ) {
+        if self.v.offline {
+            ctx.toast(Some(Icon::WarningCircle), tr("Downloads require an internet connection."));
+            return;
+        }
         let tracks = downloadable_tracks(tracks);
         if tracks.is_empty() {
             ctx.toast(Some(Icon::Info), tr("No playable tracks to download."));
@@ -263,10 +291,15 @@ impl Desk {
     }
 
     pub fn start_download(&mut self, ctx: &mut Context, uri: &str) {
+        if self.v.offline {
+            ctx.toast(Some(Icon::WarningCircle), tr("Downloads require an internet connection."));
+            return;
+        }
         let uri = canonical_uri(uri);
         if !uri.starts_with("spotify:playlist:") && uri != LIKED {
             return;
         }
+        self.v.download_sync_failed.remove(&uri);
         if self.is_downloaded(&uri) || self.is_downloading(&uri) {
             return;
         }
@@ -291,9 +324,74 @@ impl Desk {
         ctx.toast(Some(Icon::Download), &msg);
     }
 
+    /// Incrementally syncs an already-downloaded playlist against a freshly
+    /// loaded `PlaylistPage`: downloads only newly added tracks (already-pinned
+    /// audio is skipped in the worker), or updates the saved snapshot and cleans
+    /// up removed tracks immediately if no new audio needs downloading.
+    pub fn sync_download_page(&mut self, ctx: &mut Context, page: &PlaylistPage, manual: bool) {
+        if self.v.offline {
+            return;
+        }
+        let uri = canonical_uri(&page.uri);
+        if !self.is_downloaded(&uri) || self.is_downloading(&uri) {
+            return;
+        }
+        if manual {
+            self.v.download_sync_failed.remove(&uri);
+        } else if self.v.download_sync_failed.contains(&uri) {
+            return;
+        }
+        let missing = self.downloads.missing_download_uris(page);
+        if missing.is_empty() {
+            if self.downloads.snapshot_differs(page) {
+                let mut next = self.downloads.clone();
+                next.insert(OfflinePlaylist::from(page));
+                if next.save_default().is_ok() {
+                    let cache = AudioCache::default_dir();
+                    next.cleanup_orphans(&cache);
+                    self.downloads = next;
+                    self.v.found = Default::default();
+                    ctx.request_repaint();
+                }
+            }
+            return;
+        }
+        let title = page.title.clone();
+        if self.download.is_some() {
+            self.v.download_queue.push(QueuedDownload { uri, title });
+            if manual {
+                ctx.toast(Some(Icon::Download), tr("Added to download queue"));
+            }
+            ctx.request_repaint();
+            return;
+        }
+        let snapshot = OfflinePlaylist::from(page);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.download = Some(ActiveDownload {
+            uri: uri.clone(),
+            title: title.clone(),
+            done: 0,
+            total: missing.len(),
+            canceling: false,
+            cancel: cancel.clone(),
+        });
+        self.jobs.download_playlist(
+            uri,
+            Some(snapshot),
+            cancel,
+            self.extra.download_quality,
+        );
+        let msg = tf(
+            "Downloading {count} new tracks",
+            &[("count", &missing.len().to_string())],
+        );
+        ctx.toast(Some(Icon::Download), &msg);
+        ctx.request_repaint();
+    }
+
     /// Whether this playlist is being downloaded or waits for it.
     pub fn is_downloading(&self, uri: &str) -> bool {
-        let uri = canonical_uri(uri);
+        let uri = mystify_core::downloads::canonical_uri_str(uri);
         self.download.as_ref().is_some_and(|d| d.uri == uri) || self.v.download_queue.iter().any(|q| q.uri == uri)
     }
 
@@ -353,6 +451,13 @@ impl Desk {
             .is_some()
         {
             let _ = self.downloads.save_default();
+            if self.v.offline {
+                self.pages.insert(
+                    Route::library(),
+                    Arc::new(Page::Library(self.downloads.library())),
+                );
+            }
+            self.v.found = Default::default();
             ctx.toast(Some(Icon::Trash), tr("Download removed"));
             ctx.request_repaint();
         }
@@ -391,7 +496,11 @@ impl Desk {
                 next.insert(*playlist);
                 match next.save_default() {
                     Ok(()) => {
+                        let cache = AudioCache::default_dir();
+                        next.cleanup_orphans(&cache);
+                        self.v.download_sync_failed.remove(&canonical_uri(uri));
                         self.downloads = next;
+                        self.v.found = Default::default();
                         let msg = tf("Downloaded {name}", &[("name", &name)]);
                         ctx.toast(Some(Icon::Check), &msg);
                     }
@@ -403,9 +512,15 @@ impl Desk {
                 }
             }
             DownloadOutcome::Cancelled => {
+                if self.is_downloaded(uri) {
+                    self.v.download_sync_failed.insert(canonical_uri(uri));
+                }
                 ctx.toast(Some(Icon::Info), tr("Download canceled"));
             }
             DownloadOutcome::Failed(message) => {
+                if self.is_downloaded(uri) {
+                    self.v.download_sync_failed.insert(canonical_uri(uri));
+                }
                 ctx.toast(Some(Icon::Warning), &message);
             }
         }
@@ -575,6 +690,107 @@ impl Desk {
             } else {
                 self.cancel_download(ui.ctx, &uri);
             }
+        }
+        shift
+    }
+
+    /// Status pill shown in the library sidebar while Spotify is unreachable.
+    /// Returns the vertical height consumed so the content below shifts smoothly.
+    pub fn offline_banner(&mut self, ui: &mut Ui, a: Rect, top_y: f32) -> f32 {
+        let show = ui
+            .ctx
+            .animate_bool(Id::new("offline-banner"), self.v.offline, Tuning::SMOOTH)
+            .clamp(0., 1.);
+        if show < 0.001 {
+            return 0.;
+        }
+        let shift = 42. * show;
+        let clip = rect(a.left(), a.top() + top_y, a.width(), shift);
+        let card = rect(
+            a.left() + 14.,
+            a.top() + top_y + 4.,
+            (a.width() - 28.).max(80.),
+            32.,
+        );
+        let amber = Color::hex(0xf59e0b);
+        let opacity = ui.opacity;
+        ui.in_rect("offline-banner", clip, |ui| {
+            ui.clip = ui.clip.intersect(clip);
+            ui.opacity = opacity * show;
+            let (r, h) = hit(ui, "offline-retry", card, tr("Retry"));
+            if r.hovered {
+                tooltip(ui.ctx, r.id, card, tr("Offline mode — showing downloads"));
+            }
+            let mut p = ui.painter();
+            p.fill(card, 10., amber.fade(0.14 + 0.08 * h));
+            p.stroke(card, 10., 1., amber.fade(0.34 + 0.20 * h));
+            p.icon(vec2(card.left() + 16., card.center().y), 15., Icon::WarningCircle, amber);
+            p.icon(
+                vec2(card.right() - 16., card.center().y),
+                13.,
+                Icon::Repeat,
+                muted_color().lerp(text_color(), h),
+            );
+            drop(p);
+            let title = tr("Offline");
+            let title_w = ui.ctx.measure(title, 12.5, Weight::Bold).x;
+            let text_left = card.left() + 30.;
+            let text_w = (card.width() - 58.).max(20.);
+            text(
+                ui,
+                rect(text_left, card.top(), title_w.min(text_w), card.height()),
+                title,
+                12.5,
+                Weight::Bold,
+                WHITE,
+            );
+            let sub_text = format!("· {}", tr("Downloads only"));
+            let sub_x = text_left + title_w + 6.;
+            let sub_w = card.right() - 30. - sub_x;
+            if sub_w > 36. {
+                text(
+                    ui,
+                    rect(sub_x, card.top(), sub_w, card.height()),
+                    &sub_text,
+                    12.,
+                    Weight::Regular,
+                    MUTED,
+                );
+            }
+            if r.clicked() {
+                self.probe_connectivity();
+            }
+        });
+        shift
+    }
+
+    /// Compact offline indicator badge for the folded library rail.
+    /// Returns the vertical height consumed.
+    pub fn offline_rail_badge(&mut self, ui: &mut Ui, a: Rect, top_y: f32) -> f32 {
+        let show = ui
+            .ctx
+            .animate_bool(Id::new("offline-banner"), self.v.offline, Tuning::SMOOTH)
+            .clamp(0., 1.);
+        if show < 0.001 {
+            return 0.;
+        }
+        let shift = 38. * show;
+        let b = sub(a, a.width() * 0.5 - 16., top_y + 2., 32., 32.);
+        let amber = Color::hex(0xf59e0b);
+        let opacity = ui.opacity;
+        ui.opacity = opacity * show;
+        let (r, h) = hit(ui, "offline-rail-retry", b, tr("Offline"));
+        let mut p = ui.painter();
+        p.fill(b, 10., amber.fade(0.16 + 0.08 * h));
+        p.stroke(b, 10., 1., amber.fade(0.36 + 0.20 * h));
+        p.icon(b.center(), 16., Icon::WarningCircle, amber);
+        drop(p);
+        if r.hovered {
+            beside(ui, r.id, b, tr("Offline mode — showing downloads"));
+        }
+        ui.opacity = opacity;
+        if r.clicked() {
+            self.probe_connectivity();
         }
         shift
     }

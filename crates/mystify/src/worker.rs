@@ -18,6 +18,13 @@ pub struct ExportSummary {
     pub last: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NetSignal {
+    pub stop: bool,
+    pub paused: bool,
+    pub probe_seq: u64,
+}
+
 pub enum ExportOutcome {
     Done(ExportSummary),
     Cancelled,
@@ -38,6 +45,7 @@ pub enum Event {
     Canvas(String, u64, Result<Option<canvas::CanvasInfo>, ()>),
     Movie(String, u64, Vec<Arc<Vec<u8>>>),
     History(Option<Vec<RecentItem>>),
+    HistoryArt(Vec<String>, Vec<(String, ImageSet)>),
     Changed(Result<Option<String>, &'static str>),
     Picked(Option<String>),
     Scanned(bool),
@@ -49,6 +57,7 @@ pub enum Event {
     /// Songs for the round of Quick discover with this number.
     Discover(u64, Result<Vec<Track>, &'static str>),
     Radio(String, String, u64, Result<Vec<Track>, &'static str>),
+    PlaylistRecommendations(String, u64, Result<Vec<Track>, ()>),
     LibraryFolder(String, u64, Result<Vec<LibraryItem>, &'static str>),
     Credits(String, Result<TrackCredits, &'static str>),
     Readings(String, Vec<mystify_core::readings::LineReading>),
@@ -67,9 +76,7 @@ pub enum Event {
     /// Spotify runs on the Cast device with this id, or it does not.
     CastStarted(String, Result<(), cast::Problem>),
     UpnpDevices(Vec<cast::upnp::soap::UpnpDevice>),
-    UpnpUpdate(upnp_cast::UpnpSnapshot),
-    UpnpError(String, String),
-    UpnpStopped(String),
+    UpnpStopped(u64, Option<String>),
     PictureShared(listening::picture::Shared),
     /// Songs played before a restart, the latest first.
     Earlier(Vec<Track>),
@@ -81,6 +88,19 @@ pub enum Event {
     ExtensionTracks(u64, u64, Vec<Track>, extensions::TrackUse),
     /// Friend Activity feed entries (or a short error message).
     Friends(Result<Vec<mystify_core::friends::FriendActivity>, String>),
+    /// Spotify reachability changed (`true` = online, `false` = offline).
+    Connectivity(bool),
+    /// Native Spotify Jam state updates and command results.
+    JamPush(mystify_core::jam::JamUpdate),
+    JamCurrent(Result<Option<mystify_core::jam::JamSession>, String>),
+    JamStarted(Result<(mystify_core::jam::JamSession, Option<String>), (bool, String)>),
+    JamPreview(String, Result<mystify_core::jam::JamSession, String>),
+    JamJoined(Result<mystify_core::jam::JamJoinOutcome, String>),
+    JamEnded(Result<(), String>),
+    JamLeft(Result<(), String>),
+    JamKicked(String, Result<(), String>),
+    JamQueueOnly(bool, Result<(), String>),
+    JamInviteLink(Option<String>),
 }
 #[derive(Clone)]
 pub struct Jobs {
@@ -93,6 +113,8 @@ pub struct Jobs {
     pub tracks: Arc<std::sync::Mutex<HashMap<String, Track>>>,
     pub show_sort: Arc<std::sync::Mutex<HashMap<String, EpisodeSort>>>,
     pub cache: AudioCache,
+    /// Last connectivity state reported to the UI (`true` = online).
+    pub net_online: Arc<AtomicBool>,
 }
 impl Jobs {
     pub fn send(&self, event: Event) {
@@ -100,6 +122,214 @@ impl Jobs {
         if self.tx.send(event).is_ok() && !self.woken.swap(true, Ordering::AcqRel) {
             crate::tray::wake()
         }
+    }
+    /// Reports a connectivity state change to the UI, deduplicating repeated states.
+    pub fn report_connectivity(&self, online: bool) {
+        if self.net_online.swap(online, Ordering::AcqRel) != online {
+            self.send(Event::Connectivity(online));
+        }
+    }
+    /// Runs a one-shot connectivity check and reports the result.
+    pub fn check_connectivity(&self) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let online = j.api.probe_connectivity().await;
+            j.report_connectivity(online);
+        });
+    }
+    pub fn jam_refresh(&self, local_device_id: Option<String>, connection_id: Option<String>) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let client = mystify_core::jam::JamClient::new(j.api.clone());
+            let res = client
+                .current_session(local_device_id.as_deref(), connection_id.as_deref())
+                .await
+                .map_err(|e| e.to_string());
+            j.send(Event::JamCurrent(res));
+        });
+    }
+    pub fn jam_start(&self, local_device_id: String, connection_id: Option<String>) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let client = mystify_core::jam::JamClient::new(j.api.clone());
+            match client
+                .start_session(&local_device_id, connection_id.as_deref())
+                .await
+            {
+                Ok(session) => {
+                    let link = client.generate_invite_link(&session).await;
+                    j.send(Event::JamStarted(Ok((session, link))));
+                }
+                Err(mystify_core::jam::JamError::PremiumRequired) => {
+                    j.send(Event::JamStarted(Err((
+                        true,
+                        "Starting a Jam requires Spotify Premium. Free accounts can still join a friend's Jam.".into(),
+                    ))));
+                }
+                Err(e) => j.send(Event::JamStarted(Err((false, e.to_string())))),
+            }
+        });
+    }
+    pub fn jam_preview(&self, input: String, connection_id: Option<String>) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let token = match mystify_core::jam::resolve_jam_token(&input).await {
+                Ok(t) => t,
+                Err(e) => {
+                    j.send(Event::JamPreview(String::new(), Err(e.to_string())));
+                    return;
+                }
+            };
+            let client = mystify_core::jam::JamClient::new(j.api.clone());
+            let res = client
+                .session_info(&token, connection_id.as_deref())
+                .await
+                .map_err(|e| e.to_string());
+            j.send(Event::JamPreview(token, res));
+        });
+    }
+    pub fn jam_join(
+        &self,
+        token: String,
+        local_device_id: String,
+        mode: mystify_core::jam::JamJoinMode,
+        connection_id: Option<String>,
+    ) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let client = mystify_core::jam::JamClient::new(j.api.clone());
+            let res = client
+                .join_session(&token, &local_device_id, mode, connection_id.as_deref())
+                .await
+                .map_err(|e| e.to_string());
+            j.send(Event::JamJoined(res));
+        });
+    }
+    pub fn jam_end(&self, session_id: String, local_device_id: Option<String>, connection_id: Option<String>) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let client = mystify_core::jam::JamClient::new(j.api.clone());
+            let res = client
+                .end_session(&session_id, local_device_id.as_deref(), connection_id.as_deref())
+                .await
+                .map_err(|e| e.to_string());
+            j.send(Event::JamEnded(res));
+        });
+    }
+    pub fn jam_leave(&self, session_id: String, local_device_id: Option<String>, connection_id: Option<String>) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let client = mystify_core::jam::JamClient::new(j.api.clone());
+            let res = client
+                .leave_session(&session_id, local_device_id.as_deref(), connection_id.as_deref())
+                .await
+                .map_err(|e| e.to_string());
+            j.send(Event::JamLeft(res));
+        });
+    }
+    pub fn jam_kick(
+        &self,
+        session_id: String,
+        member_id: String,
+        local_device_id: Option<String>,
+        connection_id: Option<String>,
+    ) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let client = mystify_core::jam::JamClient::new(j.api.clone());
+            let res = client
+                .kick_member(
+                    &session_id,
+                    &member_id,
+                    local_device_id.as_deref(),
+                    connection_id.as_deref(),
+                )
+                .await
+                .map_err(|e| e.to_string());
+            j.send(Event::JamKicked(member_id, res));
+        });
+    }
+    pub fn jam_set_queue_only(&self, queue_only: bool, connection_id: Option<String>) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let client = mystify_core::jam::JamClient::new(j.api.clone());
+            let res = client
+                .set_queue_only_mode(queue_only, connection_id.as_deref())
+                .await
+                .map_err(|e| e.to_string());
+            j.send(Event::JamQueueOnly(queue_only, res));
+        });
+    }
+    pub fn jam_invite_link(&self, session: mystify_core::jam::JamSession) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let client = mystify_core::jam::JamClient::new(j.api.clone());
+            let link = client.generate_invite_link(&session).await;
+            j.send(Event::JamInviteLink(link));
+        });
+    }
+    /// Watches Spotify reachability in the background and notifies the UI whenever
+    /// connectivity transitions between online and offline. Pauses completely while
+    /// the window is minimized/hidden so idle memory and wakeups stay at zero.
+    pub fn spawn_connectivity_monitor(
+        &self,
+        mut rx: tokio::sync::watch::Receiver<NetSignal>,
+    ) -> tokio::task::JoinHandle<()> {
+        let j = self.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                res = rx.changed() => {
+                    if res.is_err() || rx.borrow().stop {
+                        return;
+                    }
+                }
+            }
+            let mut offline_step: u32 = 0;
+            let mut last_seq = rx.borrow().probe_seq;
+            loop {
+                let sig = *rx.borrow_and_update();
+                if sig.stop {
+                    break;
+                }
+                if sig.paused {
+                    if rx.changed().await.is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                if sig.probe_seq != last_seq {
+                    last_seq = sig.probe_seq;
+                    offline_step = 0;
+                }
+                let online = j.api.probe_connectivity().await;
+                if rx.borrow().stop {
+                    break;
+                }
+                j.report_connectivity(online);
+                let delay = if online {
+                    offline_step = 0;
+                    Duration::from_secs(30)
+                } else {
+                    let secs = match offline_step {
+                        0 => 3,
+                        1 => 5,
+                        2 => 10,
+                        _ => 15,
+                    };
+                    offline_step = offline_step.saturating_add(1);
+                    Duration::from_secs(secs)
+                };
+                tokio::select! {
+                    _ = tokio::time::sleep(delay) => {}
+                    res = rx.changed() => {
+                        if res.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        })
     }
     /// Changes the display name of the signed-in listener.
     pub fn set_profile_name(&self, username: String, name: String) {
@@ -139,6 +369,72 @@ impl Jobs {
             let pf = Pathfinder::new(j.api.clone());
             let year = mystify_core::catalog::load_artist_first_year(&pf, &uri, total).await;
             j.send(Event::ArtistYear(uri, year));
+        });
+    }
+    /// Fetches cover/avatar artwork on demand for tracks, artists, and playlists
+    /// displayed in the History tab.
+    pub fn load_history_art(&self, uris: Vec<String>) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let requested = uris.clone();
+            let mut tracks = Vec::new();
+            let mut artists = Vec::new();
+            let mut playlists = Vec::new();
+            for uri in uris {
+                if uri.starts_with("spotify:track:") {
+                    tracks.push(uri);
+                } else if uri.starts_with("spotify:artist:") {
+                    artists.push(uri);
+                } else if uri.starts_with("spotify:playlist:") {
+                    playlists.push(uri);
+                }
+            }
+            let mut out = Vec::new();
+            if !tracks.is_empty() {
+                let loaded = mystify_core::catalog::load_tracks(&j.api, &tracks).await;
+                if let Ok(mut cache) = j.tracks.lock() {
+                    for t in &loaded {
+                        if !t.uri.is_empty() {
+                            cache.entry(t.uri.clone()).or_insert_with(|| t.clone());
+                        }
+                    }
+                }
+                for t in loaded {
+                    if !t.art.sources.is_empty() {
+                        out.push((t.uri, t.art));
+                    }
+                }
+            }
+            let pf = Pathfinder::new(j.api.clone());
+            for chunk in artists.chunks(4) {
+                let mut set = tokio::task::JoinSet::new();
+                for uri in chunk {
+                    let pf = pf.clone();
+                    let uri = uri.clone();
+                    set.spawn(async move {
+                        let art = mystify_core::catalog::load_artist_art(&pf, &uri).await;
+                        (uri, art)
+                    });
+                }
+                while let Some(Ok((uri, Some(art)))) = set.join_next().await {
+                    out.push((uri, art));
+                }
+            }
+            for chunk in playlists.chunks(4) {
+                let mut set = tokio::task::JoinSet::new();
+                for uri in chunk {
+                    let pf = pf.clone();
+                    let uri = uri.clone();
+                    set.spawn(async move {
+                        let art = mystify_core::catalog::load_playlist_art(&pf, &uri).await;
+                        (uri, art)
+                    });
+                }
+                while let Some(Ok((uri, Some(art)))) = set.join_next().await {
+                    out.push((uri, art));
+                }
+            }
+            j.send(Event::HistoryArt(requested, out));
         });
     }
     /// `known` asks for the page as it was the last time too, until the current one is there.
@@ -182,6 +478,15 @@ impl Jobs {
             j.send(Event::SearchMore(r, group, offset, data));
         });
     }
+    pub(crate) async fn cached_page(&self, r: &Route) -> Option<Page> {
+        let user = self.user.clone();
+        let route = r.clone();
+        tokio::task::spawn_blocking(move || page_cache::load(&user, &route))
+            .await
+            .ok()
+            .flatten()
+    }
+
     pub(crate) async fn fetch(&self, r: &Route) -> Result<Page, SpotifyError> {
         #[cfg(feature = "lab")]
         if let Some(page) = lab::fixture::page(r).await {
@@ -197,12 +502,28 @@ impl Jobs {
         }
         match self.fetch_online(r).await {
             Ok(page) => {
+                let used_network = !matches!(
+                    r,
+                    Route::Files
+                        | Route::Search(_)
+                        | Route::Lyrics(_)
+                ) || match r {
+                    Route::Search(q) => !q.is_empty(),
+                    Route::Lyrics(u) => !local_files::is_local_uri(u),
+                    _ => false,
+                };
+                if used_network {
+                    self.report_connectivity(true);
+                }
                 let (user, r, copy) = (self.user.clone(), r.clone(), page.clone());
                 // Not awaited: the page is to be seen first.
                 tokio::task::spawn_blocking(move || page_cache::store(&user, &r, &copy));
                 Ok(page)
             }
             Err(e) => {
+                if e.is_network() {
+                    self.report_connectivity(false);
+                }
                 let offline = OfflineManifest::load_default();
                 match r {
                     Route::Item(u, _) => offline
@@ -387,10 +708,33 @@ impl Jobs {
                     backdrop,
                 ))
             };
+            let is_local_art = url.starts_with(local_files::LOCAL_ART_PREFIX)
+                || url.starts_with("mystify-cover:")
+                || url.starts_with("mystify-ext-asset:")
+                || url.starts_with(themes::PICTURE);
+            if is_local_art {
+                static LOCAL_ART_LIMIT: std::sync::OnceLock<tokio::sync::Semaphore> =
+                    std::sync::OnceLock::new();
+                let limit = LOCAL_ART_LIMIT.get_or_init(|| tokio::sync::Semaphore::new(4));
+                let Ok(_permit) = limit.acquire().await else {
+                    return;
+                };
+                let disk_url = url.clone();
+                let local_result = tokio::task::spawn_blocking(move || {
+                    let bytes = local_cover_bytes(&disk_url)?;
+                    decode(bytes, None)
+                })
+                .await
+                .ok()
+                .flatten();
+                // Missing local covers must never fall through to HTTP or keep retrying.
+                j.send(Event::Art(url, local_result.ok_or(true), true));
+                return;
+            }
             let disk_url = url.clone();
             // Load and decode a cached cover in a single blocking job to avoid an extra thread hop.
             let cached_result = tokio::task::spawn_blocking(move || {
-                let bytes = local_cover_bytes(&disk_url).or_else(|| cover_cache::load(&disk_url))?;
+                let bytes = cover_cache::load(&disk_url)?;
                 Some(decode(bytes, None))
             })
             .await
@@ -522,13 +866,16 @@ impl Jobs {
     }
     pub fn start_upnp_session(
         &self,
+        session_id: u64,
         device: cast::upnp::soap::UpnpDevice,
-        cache: mystify_core::AudioCache,
         rx: tokio::sync::mpsc::UnboundedReceiver<upnp_cast::UpnpCmd>,
+        updates: mpsc::Sender<upnp_cast::UpnpSnapshot>,
     ) {
         let j = self.clone();
         tokio::spawn(async move {
-            upnp_cast::run_upnp_worker(j, device, cache, rx).await;
+            let result = upnp_cast::run_upnp_worker(&j, &device, rx, updates).await;
+            let error = result.err().map(|e| format!("{}: {e}", device.name));
+            j.send(Event::UpnpStopped(session_id, error));
         });
     }
     pub fn start_cast(&self, speaker: cast::Speaker) {
@@ -617,10 +964,33 @@ impl Jobs {
             let _ = save_recent_searches(&pf, &[uri]).await;
         });
     }
-    pub fn radio(&self, label: String, context: String, seed: String, request: u64) {
+    pub fn radio(
+        &self,
+        label: String,
+        context: String,
+        seed: String,
+        selected: Option<Track>,
+        request: u64,
+    ) {
         let j = self.clone();
         tokio::spawn(async move {
-            let result = j.similar(&context, seed).await.map_err(|_| tr("Couldn't start radio. Try again."));
+            let result = async {
+                let mut tracks = j.similar(&context, seed.clone()).await?;
+                if context.starts_with("spotify:track:") {
+                    let seed_uri = if seed.is_empty() {
+                        context.as_str()
+                    } else {
+                        seed.as_str()
+                    };
+                    if !radio_seed_first(&mut tracks, seed_uri, selected) {
+                        let fetched = j.tracks_of(&[seed_uri.to_owned()]).await.into_iter().next();
+                        radio_seed_first(&mut tracks, seed_uri, fetched);
+                    }
+                }
+                Ok::<_, SpotifyError>(tracks)
+            }
+            .await
+            .map_err(|_| tr("Couldn't start radio. Try again."));
             j.send(Event::Radio(label, context, request, result));
         });
     }
@@ -656,6 +1026,13 @@ impl Jobs {
             seed = context.to_owned();
         }
         load_autoplay(&sp, &self.api, context, &seed).await
+    }
+    pub fn playlist_recommendations(&self, playlist_uri: String, seed: String, seq: u64) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let result = j.similar(&playlist_uri, seed).await.map_err(|_| ());
+            j.send(Event::PlaylistRecommendations(playlist_uri, seq, result));
+        });
     }
     pub fn library_folder(&self, folder: String, request: u64) {
         let j = self.clone();
@@ -859,6 +1236,21 @@ impl Jobs {
             j.send(Event::DownloadDone(uri, result));
         });
     }
+}
+
+/// Keep the selected song even if radio omits it or a metadata request would fail.
+/// Returns whether the seed is present, so the caller only fetches it when needed.
+fn radio_seed_first(tracks: &mut Vec<Track>, seed_uri: &str, selected: Option<Track>) -> bool {
+    let first = selected
+        .filter(|t| t.uri == seed_uri && t.is_playable())
+        .or_else(|| {
+            let pos = tracks.iter().position(|t| t.uri == seed_uri)?;
+            Some(tracks.remove(pos))
+        });
+    let Some(first) = first else { return false };
+    tracks.retain(|t| t.uri != seed_uri);
+    tracks.insert(0, first);
+    true
 }
 
 async fn wait_or_cancel<F: std::future::Future>(
@@ -1138,4 +1530,110 @@ fn a_shortened_playlist_is_not_taken_for_all_of_it() {
     assert!(all.complete && all.uris.contains("spotify:track:a") && all.updated == 1_700_000_000_000);
     assert!(!playlist_contents(&list(200)).unwrap().complete);
     assert!(playlist_contents(&serde_json::json!({})).is_none());
+}
+
+#[cfg(test)]
+mod radio_tests {
+    use super::*;
+
+    fn track(id: &str) -> Track {
+        Track {
+            uri: format!("spotify:track:{id}"),
+            title: id.into(),
+            playable: true,
+            ..Default::default()
+        }
+    }
+
+    fn titles(tracks: &[Track]) -> Vec<&str> {
+        tracks.iter().map(|t| t.title.as_str()).collect()
+    }
+
+    #[test]
+    fn selected_seed_omitted_from_radio_needs_no_metadata_fetch() {
+        let selected = track("seed");
+        let mut tracks = vec![track("a"), track("b")];
+        assert!(radio_seed_first(
+            &mut tracks,
+            "spotify:track:seed",
+            Some(selected)
+        ));
+        assert_eq!(titles(&tracks), ["seed", "a", "b"]);
+    }
+
+    #[test]
+    fn selected_seed_is_the_only_seed_and_preserves_recommendation_order() {
+        let mut selected = track("seed");
+        selected.title = "Selected song".into();
+        let mut tracks = vec![
+            track("a"),
+            track("seed"),
+            track("b"),
+            track("seed"),
+            track("a"),
+        ];
+        assert!(radio_seed_first(
+            &mut tracks,
+            "spotify:track:seed",
+            Some(selected)
+        ));
+        assert_eq!(titles(&tracks), ["Selected song", "a", "b", "a"]);
+    }
+
+    #[test]
+    fn returned_seed_is_moved_first_without_a_selection() {
+        for position in 0..=2 {
+            let mut tracks = vec![track("a"), track("b")];
+            tracks.insert(position, track("seed"));
+            tracks.push(track("seed"));
+            assert!(radio_seed_first(&mut tracks, "spotify:track:seed", None));
+            assert_eq!(titles(&tracks), ["seed", "a", "b"]);
+        }
+    }
+
+    #[test]
+    fn missing_seed_requests_a_fetch_then_accepts_the_fetched_seed() {
+        let mut tracks = vec![track("a"), track("b")];
+        assert!(!radio_seed_first(&mut tracks, "spotify:track:seed", None));
+        assert_eq!(titles(&tracks), ["a", "b"]);
+        assert!(radio_seed_first(
+            &mut tracks,
+            "spotify:track:seed",
+            Some(track("seed"))
+        ));
+        assert_eq!(titles(&tracks), ["seed", "a", "b"]);
+    }
+
+    #[test]
+    fn unrelated_or_unplayable_selection_is_not_used_as_the_seed() {
+        let mut unavailable = track("seed");
+        unavailable.playable = false;
+        for selected in [track("other"), unavailable] {
+            let mut tracks = vec![track("a"), track("b")];
+            assert!(!radio_seed_first(
+                &mut tracks,
+                "spotify:track:seed",
+                Some(selected.clone())
+            ));
+            assert_eq!(titles(&tracks), ["a", "b"]);
+            tracks.push(track("seed"));
+            assert!(radio_seed_first(
+                &mut tracks,
+                "spotify:track:seed",
+                Some(selected)
+            ));
+            assert_eq!(titles(&tracks), ["seed", "a", "b"]);
+        }
+    }
+
+    #[test]
+    fn empty_radio_keeps_the_selected_song() {
+        let mut tracks = Vec::new();
+        assert!(radio_seed_first(
+            &mut tracks,
+            "spotify:track:seed",
+            Some(track("seed"))
+        ));
+        assert_eq!(titles(&tracks), ["seed"]);
+    }
 }

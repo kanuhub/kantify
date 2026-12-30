@@ -193,24 +193,23 @@ impl Desk {
             add = add.divider();
         }
         list.push(add);
-        if !local {
-            if t.uri.starts_with("spotify:track:")
-                || (t.uri.starts_with("spotify:episode:")
-                    && (self.likes.contains(&t.uri)
-                        || t.album.is_some()
-                        || self.route == Route::item(LIKED)))
-            {
-                let saved = self.saved(&t.uri);
-                list.push(Entry::new(
-                    Icon::Heart,
-                    if saved {
-                        tr("Remove from Liked Songs")
-                    } else {
-                        tr("Add to Liked Songs")
-                    },
-                    Do::Change(Change::Like(t.clone(), !saved)),
-                ));
-            }
+        if t.uri.starts_with("spotify:track:")
+            || local
+            || (t.uri.starts_with("spotify:episode:")
+                && (self.likes.contains(&t.uri)
+                    || t.album.is_some()
+                    || self.route == Route::item(LIKED)))
+        {
+            let saved = self.saved(&t.uri);
+            list.push(Entry::new(
+                Icon::Heart,
+                if saved {
+                    tr("Remove from Liked Songs")
+                } else {
+                    tr("Add to Liked Songs")
+                },
+                Do::Change(Change::Like(t.clone(), !saved)),
+            ));
         }
         if available {
             list.push(Entry::new(

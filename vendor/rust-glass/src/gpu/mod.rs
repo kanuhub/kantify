@@ -21,7 +21,57 @@ use bytemuck::{Pod, Zeroable};
 use crate::paint::{Cmd, DrawData, GShapeInst, GlassInst, ImageId, MaskInst, ShapeInst};
 use crate::text::{ATLAS_SIZE, SPRITE_ATLAS_SIZE, TextEngine};
 
-const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
+/// Keeps NVIDIA's Vulkan driver out of the process on a Linux machine that also has another GPU,
+/// which `Options::low_power` renders on. Loaded, the NVIDIA driver keeps
+/// `/dev/nvidia*` open for as long as the instance lives, which can keep the NVIDIA GPU from
+/// sleeping. Does nothing when the user steers the GPU choice, or when no other driver is
+/// installed. Call it first in `main`, before any thread starts.
+pub fn hide_unused_nvidia_vulkan() {
+    #[cfg(target_os = "linux")]
+    {
+        use std::{env, fs};
+        const STEERED: &[&str] = &[
+            "VK_LOADER_DRIVERS_SELECT",
+            "VK_LOADER_DRIVERS_DISABLE",
+            "VK_DRIVER_FILES",
+            "VK_ICD_FILENAMES",
+            "__NV_PRIME_RENDER_OFFLOAD",
+            "__VK_LAYER_NV_optimus",
+            "DRI_PRIME",
+            "MESA_VK_DEVICE_SELECT",
+        ];
+        if STEERED.iter().any(|v| env::var_os(v).is_some()) {
+            return;
+        }
+        let entries = |dir: &str| fs::read_dir(dir).into_iter().flatten().flatten();
+        // PCI vendors of the render nodes; reading them does not wake a sleeping GPU.
+        let vendors: Vec<String> = entries("/sys/class/drm")
+            .filter(|e| e.file_name().to_string_lossy().starts_with("renderD"))
+            .filter_map(|e| fs::read_to_string(e.path().join("device/vendor")).ok())
+            .map(|v| v.trim().to_owned())
+            .collect();
+        let nvidia = vendors.iter().any(|v| v == "0x10de");
+        let other = vendors.iter().any(|v| v != "0x10de");
+        // Another hardware driver has to stay, or there is no adapter left (lavapipe is software).
+        let other_driver = ["/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d", "/usr/local/share/vulkan/icd.d"]
+            .into_iter()
+            .flat_map(entries)
+            .any(|e| {
+                let n = e.file_name().to_string_lossy().to_lowercase();
+                n.ends_with(".json") && !n.contains("nvidia") && !n.starts_with("lvp")
+            });
+        if nvidia && other && other_driver {
+            // SAFETY: called first in `main`, before the process has any other thread.
+            unsafe { env::set_var("VK_LOADER_DRIVERS_DISABLE", "*nvidia*") };
+        }
+    }
+}
+
+/// The scene keeps its alpha where the window can let what is behind it show through, which
+/// Linux compositors do. Elsewhere it keeps ten bits of color and no alpha.
+const SCENE_ALPHA: bool = cfg!(target_os = "linux");
+const SCENE_FORMAT: wgpu::TextureFormat =
+    if SCENE_ALPHA { wgpu::TextureFormat::Rgba16Float } else { wgpu::TextureFormat::Rgb10a2Unorm };
 const MIPS: u32 = 6;
 const PAD: u32 = 32;
 const MAX_PROBES: u64 = 512;
@@ -116,6 +166,12 @@ impl Gpu {
             ..Default::default()
         }))
         .map_err(|e| format!("no graphics device: {e}"))?;
+        device.on_uncaptured_error(Arc::new(|err| {
+            log::error!("wgpu uncaptured error: {err}");
+        }));
+        device.set_device_lost_callback(|reason, msg| {
+            log::error!("wgpu device lost ({reason:?}): {msg}");
+        });
         Ok(Self { instance, adapter, device, queue })
     }
 
@@ -163,7 +219,7 @@ pub enum Quality {
 
 impl Quality {
     /// GPU time per frame above which [`Quality::Auto`] steps down.
-    pub const AUTO_BUDGET_MS: f32 = 14.0;
+    pub const AUTO_BUDGET_MS: f32 = 10.0;
 
     fn step(self) -> u32 {
         match self {
@@ -781,12 +837,28 @@ impl Growable {
     }
 }
 
+/// What a window that lets the desktop through draws with, where the scene
+/// keeps alpha (Linux): painting over a pixel can make it more opaque, never
+/// more see-through.
+struct SeeThrough {
+    /// Paints the clear color, alpha included, over the part of the window
+    /// that is drawn again.
+    clear: wgpu::RenderPipeline,
+    /// Takes away the part of the scene that glass will cover.
+    cut: wgpu::RenderPipeline,
+    /// Adds glass where the scene was taken away.
+    glass: wgpu::RenderPipeline,
+    /// Adds the inside of glass drawn at half resolution.
+    half: wgpu::RenderPipeline,
+}
+
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     shape_pipe: wgpu::RenderPipeline,
     glass_pipe: wgpu::RenderPipeline,
     half_pipe: wgpu::RenderPipeline,
+    see_through: Option<SeeThrough>,
     blur_pipe: wgpu::RenderPipeline,
     present_pipe: wgpu::RenderPipeline,
     stats_pipe: wgpu::ComputePipeline,
@@ -857,7 +929,13 @@ impl Renderer {
         };
         let (shape_mod, glass_mod, blur_mod, stats_mod) = std::thread::scope(|s| {
             let h_shape = s.spawn(|| module("shape", format!("{common}\n{}", include_str!("shape.wgsl"))));
-            let h_glass = s.spawn(|| module("glass", format!("{common}\n{}", include_str!("glass.wgsl"))));
+            // Glass reads the alpha of its backdrop only where the scene keeps it.
+            let h_glass = s.spawn(|| {
+                module(
+                    "glass",
+                    format!("{common}\nconst SCENE_ALPHA: bool = {SCENE_ALPHA};\n{}", include_str!("glass.wgsl")),
+                )
+            });
             let h_blur = s.spawn(|| module("blur", include_str!("blur.wgsl").into()));
             let stats_mod = module("stats", include_str!("stats.wgsl").into());
             (
@@ -974,9 +1052,10 @@ impl Renderer {
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
                         blend,
-                        // The scene keeps no alpha; the half target needs it.
-                        // The output needs it for rounded window corners.
-                        write_mask: if format == SCENE_FORMAT {
+                        // The scene keeps no alpha where the window is opaque; the
+                        // half target needs it. The output needs it for rounded
+                        // window corners and to let the desktop through.
+                        write_mask: if format == SCENE_FORMAT && !SCENE_ALPHA {
                             wgpu::ColorWrites::COLOR
                         } else {
                             wgpu::ColorWrites::ALL
@@ -992,7 +1071,32 @@ impl Renderer {
         let glass_pl = pipe_layout(&[Some(&glass_layout), Some(&backdrop_layout)]);
         let blur_pl = pipe_layout(&[Some(&blur_layout)]);
         let stats_pl = pipe_layout(&[Some(&stats_layout)]);
-        let (shape_pipe, glass_pipe, half_pipe, blur_pipe, present_pipe, stats_pipe) =
+        // Takes away as much of what is there as the source covers.
+        let cut_blend = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                operation: wgpu::BlendOperation::Add,
+            },
+        };
+        let add_blend = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+        };
+        let (shape_pipe, glass_pipe, half_pipe, blur_pipe, present_pipe, stats_pipe, see_through) =
             std::thread::scope(|s| {
                 let h_shape = s.spawn(|| {
                     pipe(
@@ -1036,6 +1140,52 @@ impl Renderer {
                 let h_present = s.spawn(|| {
                     pipe("present", &blur_pl, &blur_mod, ("vs", "present"), TriangleList, output, None, &[])
                 });
+                let h_see = if !SCENE_ALPHA {
+                    None
+                } else {
+                    Some(s.spawn(|| SeeThrough {
+                        clear: pipe(
+                            "clear",
+                            &shape_pl,
+                            &shape_mod,
+                            ("vs", "fs"),
+                            TriangleStrip,
+                            SCENE_FORMAT,
+                            None,
+                            &[],
+                        ),
+                        cut: pipe(
+                            "glass cut",
+                            &glass_pl,
+                            &glass_mod,
+                            ("vs_full", "fs_cut"),
+                            TriangleStrip,
+                            SCENE_FORMAT,
+                            Some(cut_blend),
+                            &[],
+                        ),
+                        glass: pipe(
+                            "glass added",
+                            &glass_pl,
+                            &glass_mod,
+                            ("vs", "fs"),
+                            TriangleStrip,
+                            SCENE_FORMAT,
+                            Some(add_blend),
+                            &[],
+                        ),
+                        half: pipe(
+                            "glass half added",
+                            &shape_pl,
+                            &shape_mod,
+                            ("vs", "fs"),
+                            TriangleStrip,
+                            SCENE_FORMAT,
+                            Some(add_blend),
+                            &[],
+                        ),
+                    }))
+                };
                 let stats_pipe = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                     label: Some("stats"),
                     layout: Some(&stats_pl),
@@ -1051,6 +1201,7 @@ impl Renderer {
                     h_blur.join().expect("blur pipeline"),
                     h_present.join().expect("present pipeline"),
                     stats_pipe,
+                    h_see.map(|h| h.join().expect("see-through pipelines")),
                 )
             });
 
@@ -1130,6 +1281,7 @@ impl Renderer {
             shape_pipe,
             glass_pipe,
             half_pipe,
+            see_through,
             blur_pipe,
             present_pipe,
             stats_pipe,
@@ -1281,14 +1433,17 @@ impl Renderer {
             view_formats: &[],
         });
         self.write_texture(&t, 0, 0, 0, w, h, 4, rgba);
-        // Smaller versions, so scaled down images stay smooth.
+        // Smaller versions, so scaled down images stay smooth. Reuse two scratch buffers
+        // instead of allocating a new Vec per mip level.
         let (mut lw, mut lh) = (w, h);
-        let mut level: Vec<u8> = Vec::new();
+        let mut cur: Vec<u8> = Vec::new();
+        let mut next: Vec<u8> = Vec::new();
         for m in 1..levels {
-            let src: &[u8] = if m == 1 { rgba } else { &level };
-            let (nw, nh, next) = halve(src, lw, lh);
+            let src: &[u8] = if m == 1 { rgba } else { &cur };
+            let (nw, nh) = halve_into(src, lw, lh, &mut next);
             self.write_texture(&t, m, 0, 0, nw, nh, 4, &next);
-            (lw, lh, level) = (nw, nh, next);
+            (lw, lh) = (nw, nh);
+            std::mem::swap(&mut cur, &mut next);
         }
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("image"),
@@ -1713,7 +1868,7 @@ impl Renderer {
                 // A frame that redrew a small part says little about the rest.
                 if self.quality == Quality::Auto && t.large && self.auto.feed(ms) {
                     self.damage.valid = false;
-                    log::debug!("quality step {} after a frame of {ms:.1} ms", self.auto.step);
+                    log::info!("gpu quality step {} after {:.1} ms frame", self.auto.step, ms);
                 }
             }
             t.read.unmap();
@@ -1789,15 +1944,18 @@ impl Renderer {
         let whole =
             !nothing && area.x0 <= 0.0 && area.y0 <= 0.0 && area.x1 >= screen.x1 && area.y1 >= screen.y1;
         // A part of the window is cleared by a rectangle in the clear color,
-        // drawn first in the first pass.
+        // drawn first in the first pass. Where the scene keeps alpha it is
+        // drawn without blending, so it can clear to a see-through color too.
+        let clear_alpha = if self.see_through.is_some() { data.clear[3].clamp(0.0, 1.0) } else { 1.0 };
         let clear = (!whole && !nothing).then(|| {
             let c = data.clear;
+            let a = clear_alpha;
             let r = area.grow(4.0);
             plan.shapes.push(ShapeInst {
                 rect: [r.x0, r.y0, r.x1, r.y1],
                 uv: [0.0; 4],
-                color: [c[0], c[1], c[2], 1.0],
-                color2: [c[0], c[1], c[2], 1.0],
+                color: [c[0], c[1], c[2], a],
+                color2: [c[0], c[1], c[2], a],
                 radius: [0.0; 2],
                 stroke: 0.0,
                 soft: 0.0,
@@ -1965,6 +2123,8 @@ impl Renderer {
             let y1 = (area.y1.max(0.0).ceil() as u32).min(t.tex.1);
             (x0, y0, x1.saturating_sub(x0).max(1), y1.saturating_sub(y0).max(1))
         };
+        // Glass in a window that lets the desktop through lets it through too.
+        let see_through = self.see_through.as_ref().filter(|_| data.clear[3] < 1.0);
 
         for (pi, p) in passes.iter().enumerate() {
             let level = t.levels.get(pi).and_then(Option::as_ref);
@@ -2078,7 +2238,14 @@ impl Renderer {
             }
             let load = if pi == 0 && whole {
                 let c = data.clear;
-                wgpu::LoadOp::Clear(wgpu::Color { r: c[0] as f64, g: c[1] as f64, b: c[2] as f64, a: 1.0 })
+                // In premultiplied alpha, where the scene keeps it.
+                let a = if SCENE_ALPHA { c[3].clamp(0.0, 1.0) } else { 1.0 };
+                wgpu::LoadOp::Clear(wgpu::Color {
+                    r: (c[0] * a) as f64,
+                    g: (c[1] * a) as f64,
+                    b: (c[2] * a) as f64,
+                    a: a as f64,
+                })
             } else {
                 wgpu::LoadOp::Load
             };
@@ -2105,8 +2272,14 @@ impl Renderer {
             if let (0, Some(c)) = (pi, clear)
                 && let Some((_, g)) = self.images.get(&0)
             {
-                mode = 1;
-                rp.set_pipeline(&self.shape_pipe);
+                if let Some(st) = &self.see_through {
+                    // Then the shapes after it set their own pipeline.
+                    mode = 0;
+                    rp.set_pipeline(&st.clear);
+                } else {
+                    mode = 1;
+                    rp.set_pipeline(&self.shape_pipe);
+                }
                 rp.set_bind_group(0, &self.shape_group, &[]);
                 rp.set_bind_group(1, &self.atlas_group, &[]);
                 rp.set_bind_group(2, g, &[]);
@@ -2135,6 +2308,28 @@ impl Renderer {
                             continue;
                         }
                         let half = half_shapes[index as usize];
+                        if let Some(st) = see_through {
+                            // The glass takes the place of the scene under it:
+                            // that is taken away first, then the inside at half
+                            // resolution and the rest of the glass are added.
+                            rp.set_pipeline(&st.cut);
+                            rp.set_bind_group(0, &self.glass_group, &[]);
+                            rp.set_bind_group(1, &lv.glass_group, &[]);
+                            rp.draw(0..4, index..index + 1);
+                            if half != u32::MAX {
+                                rp.set_pipeline(&st.half);
+                                rp.set_bind_group(0, &self.shape_group, &[]);
+                                rp.set_bind_group(1, &self.atlas_group, &[]);
+                                rp.set_bind_group(2, &t.half.as_ref().expect("made for this frame").1, &[]);
+                                rp.draw(0..4, half..half + 1);
+                            }
+                            rp.set_pipeline(&st.glass);
+                            rp.set_bind_group(0, &self.glass_group, &[]);
+                            rp.set_bind_group(1, &lv.glass_group, &[]);
+                            rp.draw(0..10, index..index + 1);
+                            mode = 0;
+                            continue;
+                        }
                         if half != u32::MAX {
                             if mode != 1 {
                                 rp.set_pipeline(&self.shape_pipe);
@@ -2223,20 +2418,38 @@ impl Renderer {
     }
 }
 
-/// Box filtered half size image.
-fn halve(src: &[u8], w: u32, h: u32) -> (u32, u32, Vec<u8>) {
+/// Box filtered half size image into a reusable scratch buffer.
+fn halve_into(src: &[u8], w: u32, h: u32, out: &mut Vec<u8>) -> (u32, u32) {
     let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
-    let mut out = Vec::with_capacity((nw * nh * 4) as usize);
+    out.clear();
+    out.reserve((nw * nh * 4) as usize);
+    let w_max = w - 1;
+    let h_max = h - 1;
     for y in 0..nh {
+        let y0 = (y * 2).min(h_max);
+        let y1 = (y0 + 1).min(h_max);
+        let row0 = (y0 * w * 4) as usize;
+        let row1 = (y1 * w * 4) as usize;
         for x in 0..nw {
-            let (x0, y0) = ((x * 2).min(w - 1), (y * 2).min(h - 1));
-            let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+            let x0 = ((x * 2).min(w_max) * 4) as usize;
+            let x1 = (((x * 2) + 1).min(w_max) * 4) as usize;
             for c in 0..4 {
-                let at = |x: u32, y: u32| src[((y * w + x) * 4 + c) as usize] as u32;
-                out.push(((at(x0, y0) + at(x1, y0) + at(x0, y1) + at(x1, y1) + 2) / 4) as u8);
+                let sum = src[row0 + x0 + c] as u32
+                    + src[row0 + x1 + c] as u32
+                    + src[row1 + x0 + c] as u32
+                    + src[row1 + x1 + c] as u32
+                    + 2;
+                out.push((sum >> 2) as u8);
             }
         }
     }
+    (nw, nh)
+}
+
+#[cfg(test)]
+fn halve(src: &[u8], w: u32, h: u32) -> (u32, u32, Vec<u8>) {
+    let mut out = Vec::new();
+    let (nw, nh) = halve_into(src, w, h, &mut out);
     (nw, nh, out)
 }
 

@@ -1,28 +1,44 @@
-# Build things for Mystify
+# Build for Mystify
 
-You can change how Mystify behaves and looks, on your own computer or for everyone.
+Mystify can be extended, restyled, or modified at three levels depending on what you want to change.
 
-| I want to | What it takes | Guide |
-| --- | --- | --- |
-| Add a button, a shortcut or automatic behavior | One JavaScript file | [Extensions](extensions.md) |
-| Change colors, shapes, sizes, the font or the wallpaper | Nothing, or one CSS file | [Themes](themes.md) |
-| Change the app itself, or fix a translation | Rust, or a JSON file | [The app](app.md) |
+| Goal | What you write | Needs Rust build? | Guide |
+| --- | --- | --- | --- |
+| Add automation, buttons, menus, shortcuts, or external API hooks | One `.js` file | No (works in the downloaded app) | [Extension Developer Guide](extensions.md) |
+| Change colors, corners, spacing, layout placement, fonts, wallpaper, or reactive visuals | One `.css` file (with optional `<script>`) | No (works in the downloaded app) | [Theme & Scripting Guide](themes.md) |
+| Change core playback, UI pages, audio DSP, lyrics, casting, or translations | Rust crates or `i18n/*.json` | Yes (except GitHub translation edits) | [App Architecture & Contributing Guide](app.md) |
 
-Extensions and themes work with the downloaded app. You don't have to build Mystify for them.
+## Where Mystify stores local files
 
-## Ideas to build
-
-Not sure where to start? All of these are possible with what extensions can do today.
-
-| Idea | Uses |
+| Platform | App data folder (`<data_dir>`) |
 | --- | --- |
-| Turn the volume down in the evening | `setInterval`, `Player.setVolume` |
-| Pause after a chosen number of songs | `songchange`, `Player.pause`, a `number` setting |
-| Skip artists you don't want to hear | `Player.data.item.artists`, a `text` setting |
-| Show the tempo and key of the playing song | `Mystify.catalog.getTempos`, `library` permission |
-| Find songs that are in a playlist twice | `Mystify.playlists.get`, `Mystify.ui.showModal`, `library` permission |
-| Start a new playlist from the playing song | `Mystify.playlists.create` and `add`, `playlists` permission |
-| Send what you play to a service of your own | `fetch`, `network` permission |
+| Windows | `%LOCALAPPDATA%\mystify` |
+| Linux | `~/.local/share/mystify` (or `$XDG_DATA_HOME/mystify`) |
+| macOS | `~/Library/Application Support/mystify` |
 
-Extensions can't add their own pages, play sound of their own, read files, or see your Spotify login.
-If your idea needs something like that, [suggest it](../README.md#suggest-a-feature).
+Inside `<data_dir>`:
+
+| Path | Purpose |
+| --- | --- |
+| `extensions/` | Installed `.js` extensions (auto-reloaded on save) |
+| `extension-data/` | Per-extension persistent storage and `<file>.log` output |
+| `themes/` | Custom `.css` themes and bundled theme wallpapers |
+| `custom.css` | Global CSS overrides applied on top of any active theme |
+| `logs/` | Crash reports (`last-crash.log` and timestamped `crash-*.log`) |
+| `interface.json` | Saved UI, theme, EQ, and playback preferences |
+
+## Extension starter ideas
+
+All of these can be built today with the sandboxed JavaScript API:
+
+| Idea | APIs & permissions |
+| --- | --- |
+| Lower volume automatically at night | `setInterval`, `Player.setVolume` (`none`) |
+| Pause after a chosen number of tracks | `songchange`, `Player.pause`, `settings.define` (`none`) |
+| Auto-skip specific artists or short skits | `Player.data.item.artists`, `Player.getDuration`, `Player.next` (`none`) |
+| Show BPM and musical key for the playing song | `Mystify.catalog.getTempos`, `showNotification` (`library`) |
+| Find duplicate songs in a playlist | `Mystify.playlists.get`, `Mystify.ui.showModal` (`library`) |
+| Create a playlist seeded from the current track | `Mystify.playlists.create`, `Mystify.playlists.add` (`playlists`) |
+| Scrobble or sync playback to a webhook/service | `fetch`, `songchange` (`network`) |
+
+Extensions cannot add full custom pages, play separate audio streams, read arbitrary local files, or access your Spotify credentials. If your idea needs a new native capability, open a feature request on [GitHub Issues](https://github.com/Angelydapeely56/Mystify/issues).

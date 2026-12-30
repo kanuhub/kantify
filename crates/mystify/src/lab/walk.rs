@@ -163,6 +163,159 @@ async fn everyday_listening_shortcuts() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs an isolated MYSTIFY_FIXTURE data directory and fixture token"]
+async fn shuffle_style_menu_updates_queue_and_fits_smart_shuffle() {
+    use mystify_core::catalog::ArtistRef;
+    use mystify_player::{PlayerCommand, ShuffleMode};
+    use rust_glass::text::Weight;
+
+    let base = PathBuf::from(std::env::var_os("MYSTIFY_FIXTURE").expect("a fixture directory"));
+    assert!(base.is_absolute() && user_data::data_dir().starts_with(&base));
+    assert!(std::env::var("SPOTIFY_ACCESS_TOKEN").is_ok_and(|s| s == "fixture"));
+    let session = AuthSession::from_default().await.expect("fixture session");
+    let extra = Extras {
+        skin: Some(Skin::Glass),
+        language: Some(i18n::Language::English),
+        reduce: true,
+        ..Default::default()
+    };
+    let mut d = Desk::from_preloaded(session::PreloadedDesk::build(session, Some(extra)));
+    d.player.set_volume(0.);
+    d.news = None;
+    d.jobs.user = "fixture".into();
+    d.look = Look::of(Skin::Glass);
+    d.v.restore = None;
+    d.loading.clear();
+    d.v.pane = Pane::Queue;
+    d.v.test_interface = Some(base.join("shuffle-queue-ui.json"));
+
+    let mk = |id: &str, artist: &str| Track {
+        title: format!("Song {id}"),
+        uri: format!("spotify:track:{id}"),
+        duration_ms: 180_000,
+        artist_names: artist.into(),
+        artists: vec![ArtistRef {
+            name: artist.into(),
+            uri: format!("spotify:artist:{artist}"),
+        }],
+        playable: true,
+        ..Default::default()
+    };
+    let tracks = vec![
+        mk("a0", "Alpha"),
+        mk("a1", "Alpha"),
+        mk("a2", "Alpha"),
+        mk("b1", "Beta"),
+        mk("b2", "Beta"),
+        mk("c1", "Gamma"),
+        mk("d1", "Delta"),
+        mk("e1", "Epsilon"),
+    ];
+    d.player.send(PlayerCommand::SetShuffle(true));
+    d.player.send(PlayerCommand::Restore {
+        label: "Metal Mix".into(),
+        uri: "spotify:playlist:metal".into(),
+        tracks,
+        index: 0,
+        position_ms: 0,
+        volume: 0.0,
+        played: None,
+    });
+    d.player.send(PlayerCommand::SetRecentTracks(vec![
+        "spotify:track:c1".into(),
+        "spotify:track:b1".into(),
+    ]));
+
+    let mut ctx = Context::new();
+    ctx.set_accessibility(true);
+    let glow = glow(&mut ctx);
+    let step = |d: &mut Desk, ctx: &mut Context, events: &[E]| {
+        ctx.begin_frame(vec2(1440., 860.), 1., ctx.time + 1. / 60., events);
+        d.tick(ctx);
+        d.shell(ctx, glow);
+        ctx.end_frame();
+    };
+    step(&mut d, &mut ctx, &[E::Focus(true)]);
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(5));
+        step(&mut d, &mut ctx, &[]);
+        if d.audio.shuffle && d.audio.upcoming.len() == 7 {
+            break;
+        }
+    }
+    step(&mut d, &mut ctx, &[]);
+    assert!(d.audio.shuffle);
+    assert_eq!(d.audio.upcoming.len(), 7);
+
+    let find_node = |ctx: &Context, name: &str| {
+        ctx.access_nodes()
+            .iter()
+            .rev()
+            .find(|n| n.label == name && ctx.screen.contains(n.rect.center()))
+            .unwrap_or_else(|| panic!("missing {name}"))
+            .rect
+    };
+
+    // Open ShuffleStyle popup via right-click and confirm "Smart shuffle" fits without truncation.
+    let shuffle = find_node(&ctx, "Shuffle").center();
+    step(&mut d, &mut ctx, &[E::PointerMoved(shuffle)]);
+    step(&mut d, &mut ctx, &[E::SecondaryDown]);
+    step(&mut d, &mut ctx, &[]);
+    assert!(matches!(d.v.menu, Some(menus::Menu::ShuffleStyle)));
+    let smart_row = find_node(&ctx, "Smart shuffle");
+    let label_w = ctx.measure("Smart shuffle", 14.5, Weight::Medium).x;
+    let hint_w = ctx.measure("Mix in recommendations", 12.5, Weight::Medium).x;
+    assert!(
+        smart_row.width() >= label_w + hint_w + 66.,
+        "ShuffleStyle menu row ({}) must fit Smart shuffle ({label_w}) + hint ({hint_w})",
+        smart_row.width()
+    );
+
+    // Choose Balanced: UI queue must update so Alpha does not repeat first and artists space out.
+    let balanced_pt = find_node(&ctx, "Balanced").center();
+    for ev in [E::PointerMoved(balanced_pt), E::PointerDown, E::PointerUp] {
+        step(&mut d, &mut ctx, &[ev]);
+    }
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(5));
+        step(&mut d, &mut ctx, &[]);
+        if d.audio.upcoming[0].track.artist_names != "Alpha"
+            && d.audio.upcoming.windows(2).all(|w| w[0].track.artist_names != w[1].track.artist_names)
+        {
+            break;
+        }
+    }
+    assert_eq!(d.shuffle_mode(), ShuffleMode::Balanced);
+    assert_ne!(d.audio.upcoming[0].track.artist_names, "Alpha");
+    assert!(d.audio.upcoming.windows(2).all(|w| w[0].track.artist_names != w[1].track.artist_names));
+
+    // Choose Fresh: UI queue must move recently played b1 and c1 to the very end.
+    let shuffle = find_node(&ctx, "Shuffle").center();
+    step(&mut d, &mut ctx, &[E::PointerMoved(shuffle)]);
+    step(&mut d, &mut ctx, &[E::SecondaryDown]);
+    step(&mut d, &mut ctx, &[]);
+    let fresh_pt = find_node(&ctx, "Fresh").center();
+    for ev in [E::PointerMoved(fresh_pt), E::PointerDown, E::PointerUp] {
+        step(&mut d, &mut ctx, &[ev]);
+    }
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(5));
+        step(&mut d, &mut ctx, &[]);
+        let len = d.audio.upcoming.len();
+        if len == 7
+            && d.audio.upcoming[len - 2].track.uri == "spotify:track:b1"
+            && d.audio.upcoming[len - 1].track.uri == "spotify:track:c1"
+        {
+            break;
+        }
+    }
+    assert_eq!(d.shuffle_mode(), ShuffleMode::Fresh);
+    let len = d.audio.upcoming.len();
+    assert_eq!(d.audio.upcoming[len - 2].track.uri, "spotify:track:b1");
+    assert_eq!(d.audio.upcoming[len - 1].track.uri, "spotify:track:c1");
+}
+
 /// The app and its glow.
 struct Demo(Desk, ImageId, (u32, u32));
 impl App for Demo {
@@ -2738,5 +2891,78 @@ async fn about_legal_notices() {
         w.wait().await;
         assert!(!w.desk().extra.open_settings.contains("legal"));
         assert!(w.node_anywhere("Check for updates").is_some());
+    }
+}
+
+/// Issue #101. Force frames even after repaint requests stop to catch tiny
+/// changes to the light that would invalidate the next unrelated pointer event.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires a GPU and isolated MYSTIFY_FIXTURE and app-data directories"]
+async fn settings_scroll_settles_without_full_redraws() {
+    let base = PathBuf::from(std::env::var_os("MYSTIFY_FIXTURE").expect("fixture directory"));
+    assert!(base.is_absolute() && user_data::data_dir().starts_with(&base));
+    for skin in [Skin::Spotify, Skin::Glass] {
+        let mut w = Walk::new((1434, 903)).await;
+        w.app.0.extra.graphics = Graphics::Maximum;
+        w.app.0.extra.skin = Some(skin);
+        w.app.0.look = Look::of(skin);
+        w.app.0.extra.zoom_percent = Some(115);
+        w.go(Route::Settings).await;
+        w.at(vec2(510., 420.));
+        w.frames(45);
+        w.events(&[E::Scroll(vec2(0., -380.))]);
+        let mut full = 0;
+        let mut requests = 0;
+        for _ in 0..90 {
+            w.frames(1);
+            full += usize::from(w.host.info.gpu.redrawn_px >= 1434 * 903);
+            requests += usize::from(w.host.ctx.wants_repaint());
+        }
+        println!("{skin:?}: {full} full redraws and {requests} repaint requests in 90 frames");
+        assert!(requests > 0 && requests < 90);
+        assert!(!w.host.ctx.wants_repaint());
+        assert_eq!(w.host.info.gpu.redrawn_px, 0);
+        if matches!(skin, Skin::Spotify) {
+            assert!(full < 5);
+        }
+    }
+}
+
+/// Compare the same pointer sweep at a fixed timestep, independent of display Hz.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires a GPU and isolated MYSTIFY_FIXTURE and app-data directories"]
+async fn settings_scroll_and_playlist_hover_presets() {
+    let base = PathBuf::from(std::env::var_os("MYSTIFY_FIXTURE").expect("fixture directory"));
+    assert!(base.is_absolute() && user_data::data_dir().starts_with(&base));
+    let mut w = Walk::new((1500, 891)).await;
+    w.app.0.extra.skin = Some(Skin::Glass);
+    w.app.0.look = Look::of(Skin::Glass);
+    w.go(list("m_road")).await;
+    for (graphics, eco) in [
+        (Graphics::Maximum, false),
+        (Graphics::Medium, false),
+        (Graphics::Maximum, true),
+        (Graphics::Maximum, false),
+    ] {
+        w.app.0.extra.graphics = graphics;
+        w.app.0.extra.eco = eco;
+        w.at(vec2(535., 280.));
+        w.frames(45);
+        let mut full = 0;
+        for i in 0..90 {
+            w.at(vec2(535., 320. + i as f32 * 4.));
+            full += usize::from(w.host.info.gpu.redrawn_px > 1_200_000);
+        }
+        let mut tail = 0;
+        for _ in 0..30 {
+            w.frames(1);
+            tail += usize::from(w.host.info.gpu.redrawn_px > 1_200_000);
+        }
+        println!("{graphics:?} eco={eco}: {full} full redraws during hover, {tail} after");
+        if graphics == Graphics::Maximum && !eco {
+            assert!(tail > 0, "Maximum should still fade after the pointer stops");
+        } else {
+            assert!(tail < 5, "row hover should settle promptly");
+        }
     }
 }

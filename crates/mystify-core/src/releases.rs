@@ -7,8 +7,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 /// Most artists asked one by one when Spotify's own feed is not to be had.
-const MOST_ARTISTS: usize = 50;
-const MOST_RELEASES: usize = 50;
+const MOST_ARTISTS: usize = 80;
+const MOST_RELEASES: usize = 100;
 
 /// The newest first. `since` is an ISO 8601 time, and only artists asked one by one need it: the
 /// feed of Spotify has nothing old in it.
@@ -71,6 +71,29 @@ async fn from_artists(pf: &Pathfinder, artists: Vec<ArtistRef>, since: &str) -> 
     Ok(unique(found.into_iter().map(|(_, card)| card)))
 }
 
+fn format_release_subtitle(artist: &str, release_type: Option<&str>, date: Option<&str>) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if !artist.trim().is_empty() {
+        parts.push(artist.trim().to_owned());
+    }
+    if let Some(kind) = release_type {
+        let label = match kind.to_ascii_uppercase().as_str() {
+            "ALBUM" => Some("Album"),
+            "SINGLE" => Some("Single"),
+            "EP" => Some("EP"),
+            "COMPILATION" => Some("Compilation"),
+            _ => None,
+        };
+        if let Some(l) = label {
+            parts.push(l.to_owned());
+        }
+    }
+    if let Some(day) = date.and_then(|d| d.get(..10)).filter(|d| d.len() == 10) {
+        parts.push(day.to_owned());
+    }
+    parts.join(" · ")
+}
+
 fn recent_releases(v: &Value, artist: &ArtistRef, since: &str) -> Vec<(String, Card)> {
     let items = v.pointer("/data/artistUnion/discography/all/items").and_then(Value::as_array);
     items
@@ -79,8 +102,15 @@ fn recent_releases(v: &Value, artist: &ArtistRef, since: &str) -> Vec<(String, C
         .filter_map(|i| {
             let release = i.pointer("/releases/items/0")?;
             let date = release.pointer("/date/isoString")?.as_str().filter(|date| *date >= since)?;
+            let kind = release.get("type").and_then(Value::as_str);
             let card = parse_album_release_card(release, None)?;
-            Some((date.to_owned(), Card { subtitle: artist.name.clone(), ..card }))
+            Some((
+                date.to_owned(),
+                Card {
+                    subtitle: format_release_subtitle(&artist.name, kind, Some(date)),
+                    ..card
+                },
+            ))
         })
         .collect()
 }
@@ -117,6 +147,8 @@ mod tests {
         let artist = ArtistRef { uri: "spotify:artist:a".into(), name: "Ada".into() };
         let found = recent_releases(&v, &artist, "2026-10-01T00:00:00Z");
         assert_eq!(found.len(), 1);
-        assert_eq!((found[0].1.title.as_str(), found[0].1.subtitle.as_str()), ("new", "Ada"));
+        assert_eq!(found[0].1.title.as_str(), "new");
+        assert!(found[0].1.subtitle.starts_with("Ada"));
+        assert!(found[0].1.subtitle.contains("Single"));
     }
 }

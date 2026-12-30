@@ -111,6 +111,18 @@ mod linux {
         }
     }
 
+    /// A song that is loaded but not playing is paused, also one restored at start, which has
+    /// no stream yet (as on Windows).
+    fn status(a: &PlayerState) -> &'static str {
+        if a.now_playing.is_none() {
+            "Stopped"
+        } else if a.is_playing() || a.audio_loading {
+            "Playing"
+        } else {
+            "Paused"
+        }
+    }
+
     fn text_value(s: &str) -> OwnedValue {
         OwnedValue::from(Str::from(s.to_string()))
     }
@@ -268,13 +280,18 @@ mod linux {
         }
         fn play(&self) {
             let a = self.player.snapshot();
-            if !a.is_playing() && !a.audio_loading && a.now_playing.is_some() {
+            if a.now_playing.is_none() {
+                // What the play button does then: start Liked Songs.
+                crate::tray::toggle();
+            } else if !a.is_playing() && !a.audio_loading {
                 self.player.toggle_pause();
             }
         }
         fn play_pause(&self) {
             let a = self.player.snapshot();
-            if a.now_playing.is_some() {
+            if a.now_playing.is_none() {
+                crate::tray::toggle();
+            } else {
                 self.player.toggle_pause();
             }
         }
@@ -386,15 +403,7 @@ mod linux {
             let track_changed = uri != self.last_uri;
             {
                 let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                let status = if a.now_playing.is_none() {
-                    "Stopped"
-                } else if a.is_playing() || a.audio_loading {
-                    "Playing"
-                } else if a.paused {
-                    "Paused"
-                } else {
-                    "Stopped"
-                };
+                let status = status(a);
                 if state.status != status {
                     state.status = status;
                     changed.push("PlaybackStatus");
@@ -504,6 +513,19 @@ mod linux {
                 ..state
             };
             assert!(!without_art.metadata().contains_key("mpris:artUrl"));
+        }
+
+        #[test]
+        fn a_restored_song_is_paused_not_stopped() {
+            let mut a = PlayerState::default();
+            assert_eq!(status(&a), "Stopped");
+            a.now_playing = Some(mystify_core::catalog::Track::default());
+            assert_eq!(status(&a), "Paused", "restored at start, no stream yet");
+            a.paused = true;
+            assert_eq!(status(&a), "Paused");
+            a.paused = false;
+            a.playing = true;
+            assert_eq!(status(&a), "Playing");
         }
 
         #[test]
@@ -1241,6 +1263,11 @@ fn local_cover_bytes(url: &str) -> Option<Vec<u8>> {
 
 #[cfg(windows)]
 fn fetch_art_bytes(client: &reqwest::blocking::Client, url: &str) -> Option<Vec<u8>> {
+    if let Some(uri) = url.strip_prefix(mystify_core::local_files::LOCAL_ART_PREFIX) {
+        let path = mystify_core::local_files::path_for_uri(uri)?;
+        let bytes = mystify_core::local_files::cover_art_for_path(&path)?;
+        return (!bytes.is_empty() && bytes.len() <= 8 * 1024 * 1024).then_some(bytes);
+    }
     if let Some(bytes) = local_cover_bytes(url) {
         return Some(bytes);
     }
@@ -1526,4 +1553,15 @@ fn smtc_thumbnail_stream_is_readable_multiple_times() {
         reader.ReadBytes(&mut buf).unwrap();
         assert_eq!(buf.as_slice(), payload);
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn local_art_prefix_for_unknown_uri_returns_none_without_http() {
+    let client = reqwest::blocking::Client::new();
+    let url = format!(
+        "{}spotify:local:Unknown:Album:Track:120",
+        mystify_core::local_files::LOCAL_ART_PREFIX
+    );
+    assert!(fetch_art_bytes(&client, &url).is_none());
 }

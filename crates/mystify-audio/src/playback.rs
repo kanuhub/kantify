@@ -33,7 +33,9 @@ mod mmcss {
     extern "system" {
         fn AvSetMmThreadCharacteristicsW(task_name: *const u16, task_index: *mut u32) -> *mut c_void;
         fn AvSetMmThreadPriority(handle: *mut c_void, priority: i32) -> i32;
+        fn AvRevertMmThreadCharacteristics(handle: *mut c_void) -> i32;
     }
+    #[cfg(not(test))]
     #[link(name = "kernel32")]
     extern "system" {
         fn GetCurrentThread() -> *mut c_void;
@@ -82,15 +84,43 @@ mod mmcss {
         }
     }
 
+    impl Drop for Boost {
+        fn drop(&mut self) {
+            if !self.handle.is_null() {
+                unsafe {
+                    AvRevertMmThreadCharacteristics(self.handle);
+                }
+                self.handle = std::ptr::null_mut();
+            }
+        }
+    }
+
+    #[cfg(not(test))]
+    pub struct WorkerBoost(*mut c_void);
+
+    #[cfg(not(test))]
+    impl Drop for WorkerBoost {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    AvRevertMmThreadCharacteristics(self.0);
+                }
+                self.0 = std::ptr::null_mut();
+            }
+        }
+    }
+
     /// Decode/resample worker: keep it ahead of ordinary background load. Its
-    /// MMCSS registration lasts for the worker thread's lifetime.
-    pub fn boost_stream_worker() {
+    /// MMCSS registration lasts for the returned guard's lifetime.
+    #[cfg(not(test))]
+    pub fn boost_stream_worker() -> WorkerBoost {
         let handle = register(&AUDIO);
         if handle.is_null() {
             unsafe { SetThreadPriority(GetCurrentThread(), 2); } // THREAD_PRIORITY_HIGHEST
         } else {
             unsafe { AvSetMmThreadPriority(handle, 2); }
         }
+        WorkerBoost(handle)
     }
 }
 
@@ -510,7 +540,7 @@ fn run_stream_producer(
     out_channels: u16,
 ) {
     #[cfg(all(target_os = "windows", not(test)))]
-    mmcss::boost_stream_worker();
+    let _mmcss = mmcss::boost_stream_worker();
     let src_rate = reader.rate as u64;
     let src_ch = reader.channels;
     let dst_ch = out_channels as usize;
@@ -689,6 +719,17 @@ enum Stream {
         _stream: cpal::Stream,
         _device: cpal::Device,
     },
+}
+
+impl Stream {
+    /// A sound server stream is corked while the music is paused, so the device can sleep.
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+    fn set_paused(&self, paused: bool) {
+        #[cfg(target_os = "linux")]
+        if let Self::Server(stream) = self {
+            stream.set_paused(paused);
+        }
+    }
 }
 
 // Only a sound server resamples for us and wants to know what plays.
@@ -1167,6 +1208,9 @@ impl Player {
             fx.limit_buffer(output, out_ch);
             sh.gain.store(fade.to_bits(), Ordering::Relaxed);
         })?;
+        if !playing {
+            stream.set_paused(true);
+        }
         thread::spawn(move || run_stream_producer(reader, song, out_rate, out_channels));
         Ok(Self {
             inner: PlayerInner::Stream(StreamInner {
@@ -1435,8 +1479,13 @@ impl Player {
         }
     }
 
+    fn stream(&self) -> &Stream {
+        let (PlayerInner::Full(FullInner { stream, .. }) | PlayerInner::Stream(StreamInner { stream, .. })) = &self.inner;
+        stream
+    }
+
     pub fn toggle_pause(&self) -> bool {
-        match &self.inner {
+        let now = match &self.inner {
             PlayerInner::Full(f) => {
                 let now = !f.playing.load(Ordering::Relaxed);
                 f.playing.store(now, Ordering::Relaxed);
@@ -1447,7 +1496,9 @@ impl Player {
                 s.shared.playing.store(now, Ordering::Relaxed);
                 now
             }
-        }
+        };
+        self.stream().set_paused(!now);
+        now
     }
 
     pub fn pause(&self) {
@@ -1455,6 +1506,7 @@ impl Player {
             PlayerInner::Full(f) => f.playing.store(false, Ordering::Relaxed),
             PlayerInner::Stream(s) => s.shared.playing.store(false, Ordering::Relaxed),
         }
+        self.stream().set_paused(true);
     }
 
     pub fn resume(&self) {
@@ -1462,6 +1514,7 @@ impl Player {
             PlayerInner::Full(f) => f.playing.store(true, Ordering::Relaxed),
             PlayerInner::Stream(s) => s.shared.playing.store(true, Ordering::Relaxed),
         }
+        self.stream().set_paused(false);
     }
 
     /// Fades the current output to silence without cutting the waveform, then

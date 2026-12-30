@@ -3,14 +3,12 @@ use super::*;
 
 impl Desk {
     pub(super) fn pick_items(&self, pick: &PickState) -> Vec<LibraryItem> {
-        let is_local = local_files::is_local_uri(&pick.track.uri);
         let source: Vec<LibraryItem> = if pick.folder.is_some() {
             pick.items.clone().unwrap_or_default()
         } else {
             let recent = self.recent_playlists();
             let mut items: Vec<_> = recent
                 .iter()
-                .filter(|p| !is_local || p.kind != LibraryKind::LikedSongs)
                 .map(|p| {
                     self.library()
                         .iter()
@@ -26,8 +24,7 @@ impl Desk {
                         matches!(
                             i.kind,
                             LibraryKind::LikedSongs | LibraryKind::Playlist | LibraryKind::Folder
-                        ) && (!is_local || i.kind != LibraryKind::LikedSongs)
-                            && !recent.iter().any(|p| p.uri == i.uri)
+                        ) && !recent.iter().any(|p| p.uri == i.uri)
                     })
                     .cloned(),
             );

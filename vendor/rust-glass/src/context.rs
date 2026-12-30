@@ -294,7 +294,9 @@ pub struct Context {
     pub pixels_per_point: f32,
     /// The zoom in use: the one of the app, as far as the window has room for it.
     pub zoom: f32,
-    /// Color behind everything.
+    /// Color behind everything. Where the window can be see-through (see
+    /// [`Context::transparent_window`]), an opacity below 1 lets what is behind
+    /// the window show through wherever nothing opaque is painted over it.
     pub clear_color: Color,
     /// How far glass may be simplified to keep up with the display. Windows
     /// start with [`Quality::Auto`](crate::Quality::Auto), which steps down
@@ -337,6 +339,7 @@ pub struct Context {
     repaint: bool,
     relayout: bool,
     light: Spring,
+    light_moving: bool,
     tilt: Vec2,
     scroll_energy: f32,
     toasts: Vec<crate::widgets::toast::ToastState>,
@@ -446,6 +449,7 @@ impl Context {
             repaint: false,
             relayout: false,
             light: Spring::default(),
+            light_moving: false,
             tilt: Vec2::ZERO,
             scroll_energy: 0.0,
             toasts: Vec::new(),
@@ -739,15 +743,16 @@ impl Context {
         self.focus_list.clear();
         self.focus_seen = false;
 
-        // The virtual light stays put, except for device tilt and a hint of
-        // movement while scrolling.
+        // Sample the previous frame's scroll input, as before. Wait until the
+        // draw list is ready to decide whether the light needs another frame.
         let mut target = self.tilt.x + self.scroll_energy * 0.22;
         self.scroll_energy *= (-self.dt * 9.0).exp();
         if self.theme.reduce_motion {
             target = 0.0;
         }
-        if self.light.step(target, Tuning::new(0.55, 1.0), self.dt) {
-            self.repaint = true;
+        self.light_moving = self.light.step(target, Tuning::new(0.55, 1.0), self.dt);
+        if !self.light_moving && self.scroll_energy.abs() * 0.22 < Spring::PRECISION {
+            self.scroll_energy = 0.0;
         }
     }
 
@@ -800,7 +805,15 @@ impl Context {
         order.sort_by_key(|&i| (self.layers[i].order, self.layers[i].z, i));
         self.paint.flatten(&order);
         self.drawn = order;
-        let a = self.light.value;
+        // Only glass samples the light. Its direction is part of the global
+        // damage key, so animating it on a flat page redraws every pixel.
+        let a = if self.paint.data.glasses.is_empty() {
+            self.scroll_energy = 0.0;
+            0.0
+        } else {
+            self.repaint |= self.light_moving;
+            self.light.value
+        };
         let d = &mut self.paint.data;
         d.clear = self.clear_color.to_array();
         d.light = [a.sin(), -a.cos()];
@@ -1055,6 +1068,13 @@ impl Context {
     /// True when the window uses the CPU rasterizer instead of GPU shaders.
     pub fn software_renderer(&self) -> bool {
         self.paint.software
+    }
+
+    /// Whether the window can be see-through, so that a see-through
+    /// [`Context::clear_color`] shows what is behind it. Only on Linux, where
+    /// the window has rounded corners and the surface takes premultiplied alpha.
+    pub fn transparent_window(&self) -> bool {
+        cfg!(target_os = "linux") && self.paint.transparent
     }
 
     /// Returns a painter for the whole window, behind all widgets.
@@ -1721,6 +1741,18 @@ mod tests {
         ctx.begin_frame(vec2(200.0, 200.0), 1.0, t, ev);
         f(ctx);
         ctx.end_frame();
+    }
+
+    #[test]
+    fn scrolling_without_glass_keeps_the_light_still() {
+        let mut c = Context::new();
+        frame(&mut c, &[], |_| {});
+        let before = c.paint.data.light;
+        frame(&mut c, &[], |c| c.add_scroll_energy(1.0));
+        frame(&mut c, &[], |_| {});
+        assert_eq!(c.paint.data.light, before);
+        assert_eq!(c.scroll_energy, 0.0);
+        assert!(!c.wants_repaint());
     }
 
     #[test]

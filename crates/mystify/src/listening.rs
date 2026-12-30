@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 mod journal;
 mod page;
 pub mod picture;
+mod recap;
 #[cfg(test)]
 mod tests;
 
@@ -55,6 +56,19 @@ pub(crate) fn local_hour() -> u8 {
     (local_time().1 / 60) as u8
 }
 
+pub(super) fn image_set_from_url(url: &str) -> ImageSet {
+    if url.is_empty() {
+        return ImageSet::default();
+    }
+    ImageSet {
+        sources: vec![ImageSource {
+            url: url.to_owned(),
+            width: Some(300),
+            height: Some(300),
+        }],
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Play {
     started_ms: u64,
@@ -63,6 +77,8 @@ struct Play {
     uri: String,
     title: String,
     artists: Vec<ArtistRef>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    art: String,
     duration_ms: u64,
     explicit: bool,
     source: String,
@@ -95,6 +111,7 @@ impl Play {
             uri: t.uri.clone(),
             title: t.title.clone(),
             artists,
+            art: t.art.pick(300).unwrap_or_default().to_owned(),
             duration_ms: t.duration_ms,
             explicit: t.explicit,
             source: source.into(),
@@ -114,6 +131,7 @@ impl Play {
             title: self.title.clone(),
             artists: self.artists.clone(),
             artist_names: self.artist_names(),
+            art: image_set_from_url(&self.art),
             duration_ms: self.duration_ms,
             explicit: self.explicit,
             playable: true,
@@ -160,9 +178,45 @@ pub struct Listening {
     error: Option<&'static str>,
     confirm_clear: bool,
     page: page::Page,
+    pub(crate) art_cache: HashMap<String, ImageSet>,
+    pub(crate) art_requested: HashMap<String, f64>,
 }
 
 impl Listening {
+    const ART_CACHE_CAP: usize = 400;
+    const ART_RETRY_CAP: usize = 500;
+
+    pub(crate) fn insert_art(&mut self, uri: String, art: ImageSet) {
+        if art.sources.is_empty() {
+            return;
+        }
+        if self.art_cache.len() >= Self::ART_CACHE_CAP && !self.art_cache.contains_key(&uri) {
+            let drop_keys: Vec<String> = self.art_cache.keys().take(100).cloned().collect();
+            for key in drop_keys {
+                self.art_cache.remove(&key);
+            }
+        }
+        self.art_cache.insert(uri, art);
+    }
+
+    pub(crate) fn mark_art_retry(&mut self, uri: String, until: f64, now: f64) {
+        if self.art_requested.len() >= Self::ART_RETRY_CAP {
+            self.art_requested.retain(|_, &mut t| now < t);
+            if self.art_requested.len() >= Self::ART_RETRY_CAP {
+                let drop_keys: Vec<String> = self
+                    .art_requested
+                    .iter()
+                    .filter(|(_, t)| t.is_finite())
+                    .take(100)
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                for key in drop_keys {
+                    self.art_requested.remove(&key);
+                }
+            }
+        }
+        self.art_requested.insert(uri, until);
+    }
     fn send(&mut self, change: journal::Change) {
         if let Some(j) = &self.journal {
             if j.send(change).is_err() {
@@ -190,6 +244,8 @@ impl Listening {
         self.cleared_generation = Some(generation);
         self.plays.clear();
         self.page = page::Page::default();
+        self.art_cache.clear();
+        self.art_requested.clear();
         self.loading = false; // Ignore a load that was queued before Clear.
         self.confirm_clear = false;
         self.send(journal::Change::Clear);
@@ -246,11 +302,12 @@ impl Listening {
             self.page.appended(&self.plays, evicted);
             self.active = Some(Active { generation: state.playback_generation, sample: None, saved_ms: 0 });
         }
+        let active_idx = self.plays.len().saturating_sub(1);
         if let (Some(a), Some(p)) = (&mut self.active, self.plays.back_mut()) {
             let delta = a.progress(now, state.position_ms);
             if delta != 0 {
                 p.heard_ms += delta;
-                self.page.progress(p.day, delta);
+                self.page.progress(p.day, delta, active_idx);
                 if p.heard_ms - a.saved_ms >= 60_000 {
                     self.checkpoint();
                 }
@@ -335,6 +392,7 @@ impl Desk {
             tr("Stored on this device for this account"), |this, ui| {
                 if this.setting_switch(ui, tr("Remember local listening"), !this.extra.no_local_history) {
                     this.extra.no_local_history = !this.extra.no_local_history;
+                    this.player.send(PlayerCommand::SetLocalHistory(!this.extra.no_local_history));
                     let log = &mut this.v.listening;
                     let recent = if this.extra.no_local_history { log.checkpoint(); Vec::new() } else { log.recent() };
                     this.player.send(PlayerCommand::SetRecentTracks(recent));

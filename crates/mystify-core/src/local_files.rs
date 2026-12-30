@@ -1,6 +1,6 @@
 //! Local audio files: folder scanning, `spotify:local:` URI registry and
 //! conversion to playable [`Track`] values. Decoding itself lives in
-//! `mystify-audio::decode_file` (Symphonia: MP3/AAC/FLAC/Ogg/WAV).
+//! `mystify-audio::decode_file` (Symphonia: MP3/AAC/ALAC/FLAC/Ogg/WAV).
 
 use crate::catalog::{AlbumRef, ArtistRef, ImageSet, ImageSource, Track};
 use crate::error::SpotifyError;
@@ -84,6 +84,7 @@ impl LocalFile {
             disc_number: self.disc_number,
             playcount: None,
             added_at: String::new(),
+            added_by: None,
             narration: None,
         }
     }
@@ -93,11 +94,68 @@ pub fn registry_path() -> PathBuf {
     data_dir().join("local_files.json")
 }
 
+/// Canonical comparison key for a filesystem path: normalizes separators, strips
+/// redundant trailing slashes and Windows verbatim `\\?\` prefixes, and folds ASCII
+/// case on Windows/macOS so overlapping folders or mixed slashes cannot create duplicates.
+pub fn normalized_path_key(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let stripped = raw
+        .strip_prefix(r"\\?\UNC\")
+        .map(|rest| format!(r"\\{rest}"))
+        .or_else(|| raw.strip_prefix(r"\\?\").map(str::to_string))
+        .unwrap_or_else(|| raw.into_owned());
+    let mut out = if cfg!(windows) {
+        stripped.replace('/', "\\")
+    } else {
+        stripped
+    };
+    let sep = if cfg!(windows) { '\\' } else { '/' };
+    while out.len() > 1 && out.ends_with(sep) {
+        // Preserve Windows drive roots like `C:\`.
+        if cfg!(windows) && out.len() == 3 && out.as_bytes()[1] == b':' {
+            break;
+        }
+        out.pop();
+    }
+    if cfg!(any(windows, target_os = "macos")) {
+        out.to_lowercase()
+    } else {
+        out
+    }
+}
+
+/// True when `path` is equal to `folder` or resides inside `folder` (case- and
+/// separator-insensitive on Windows/macOS).
+pub fn path_within(path: &Path, folder: &Path) -> bool {
+    let p = normalized_path_key(path);
+    let f = normalized_path_key(folder);
+    if p == f {
+        return true;
+    }
+    let sep = if cfg!(windows) { '\\' } else { '/' };
+    if f.ends_with(sep) {
+        p.starts_with(&f)
+    } else {
+        p.strip_prefix(&f).is_some_and(|rest| rest.starts_with(sep))
+    }
+}
+
+fn dedup_files(files: &mut Vec<LocalFile>) {
+    let mut seen_paths = HashSet::with_capacity(files.len());
+    let mut seen_uris = HashSet::with_capacity(files.len());
+    files.retain(|f| {
+        let key = normalized_path_key(&f.path);
+        seen_paths.insert(key) && seen_uris.insert(f.uri.clone())
+    });
+}
+
 pub fn load_registry_from(path: &Path) -> Vec<LocalFile> {
-    fs::read(path)
+    let mut files: Vec<LocalFile> = fs::read(path)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    dedup_files(&mut files);
+    files
 }
 
 pub fn load_registry() -> Vec<LocalFile> {
@@ -502,21 +560,28 @@ fn scan(mut existing: Vec<LocalFile>, folders: &[PathBuf]) -> Result<Vec<LocalFi
         fs::read_dir(folder)?;
         collect_files(folder, &mut paths);
     }
-    paths.sort();
-    paths.dedup();
-    let known: HashMap<PathBuf, String> = existing.iter().map(|f| (f.path.clone(), f.uri.clone())).collect();
-    // Remove old entries that belong to the rescanned folders.
+    // Deduplicate scanned paths using normalized keys (case/separator-insensitive on Windows/macOS).
+    let mut seen_paths = HashSet::with_capacity(paths.len());
+    paths.retain(|p| seen_paths.insert(normalized_path_key(p)));
+
+    dedup_files(&mut existing);
+    let known: HashMap<String, String> = existing
+        .iter()
+        .map(|f| (normalized_path_key(&f.path), f.uri.clone()))
+        .collect();
+    // Remove old entries that belong to the rescanned folders or match a newly scanned file.
     existing.retain(|f| {
-        !folders
-            .iter()
-            .any(|folder| f.path.starts_with(folder))
+        let key = normalized_path_key(&f.path);
+        !seen_paths.contains(&key) && !folders.iter().any(|folder| path_within(&f.path, folder))
     });
     let mut ids: HashSet<_> = existing.iter().map(|f| f.uri.clone()).collect();
     for path in paths {
-        let entry = local_file_from_path(&path, known.get(&path), &ids);
+        let key = normalized_path_key(&path);
+        let entry = local_file_from_path(&path, known.get(&key), &ids);
         ids.insert(entry.uri.clone());
         existing.push(entry);
     }
+    dedup_files(&mut existing);
     existing.sort_by(|a, b| {
         a.artist
             .to_lowercase()
@@ -546,6 +611,14 @@ pub fn path_for_uri(uri: &str) -> Option<PathBuf> {
 }
 
 pub fn all_tracks() -> Vec<Track> {
+    if let Ok(mut guard) = uri_cache().lock() {
+        if guard.is_none() {
+            *guard = Some(RegistryIndex::from_files(load_registry()));
+        }
+        if let Some(idx) = guard.as_ref() {
+            return idx.files.iter().map(LocalFile::as_track).collect();
+        }
+    }
     load_registry().iter().map(LocalFile::as_track).collect()
 }
 
@@ -819,5 +892,39 @@ mod tests {
         assert!(same_track_uri("spotify:local:Daft+Punk:RAM:Instant+Crush:337", &track));
         assert!(same_track_uri("spotify:local:Daft+Punk:RAM:Instant+Crush:338", &track));
         assert!(!same_track_uri("spotify:local:Other:RAM:Instant+Crush:337", &track));
+    }
+
+    #[test]
+    fn scan_and_load_deduplicate_overlapping_and_mixed_case_paths() {
+        let dir = std::env::temp_dir().join(format!("mystify-local-dedup-{}", std::process::id()));
+        let sub = dir.join("Sub");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&sub).unwrap();
+        let song = sub.join("Artist - Track.mp3");
+        fs::write(&song, b"").unwrap();
+
+        // Overlapping parent + child folders must never produce duplicate entries.
+        let found = scan(vec![], &[dir.clone(), sub.clone(), song.clone()]).unwrap();
+        assert_eq!(found.len(), 1);
+
+        // Rescanning with a trailing slash or alternate casing keeps the same single URI.
+        let alt_dir = PathBuf::from(format!("{}/", dir.to_string_lossy().replace('\\', "/")));
+        let rescanned = scan(found.clone(), &[alt_dir]).unwrap();
+        assert_eq!(rescanned.len(), 1);
+        assert_eq!(rescanned[0].uri, found[0].uri);
+
+        // Pre-existing duplicate entries in local_files.json are healed on load.
+        let reg = dir.join("local_files.json");
+        let dup = LocalFile {
+            uri: format!("{}:deadbeef", found[0].uri),
+            path: PathBuf::from(song.to_string_lossy().replace('\\', "/")),
+            ..found[0].clone()
+        };
+        save_registry_to(&reg, &[found[0].clone(), dup]).unwrap();
+        let loaded = load_registry_from(&reg);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].uri, found[0].uri);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

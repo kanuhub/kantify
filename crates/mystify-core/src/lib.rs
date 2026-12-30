@@ -12,6 +12,7 @@ pub mod dj;
 pub mod downloads;
 pub mod error;
 pub mod friends;
+pub mod jam;
 pub mod local_files;
 pub mod login;
 pub mod lyrics;

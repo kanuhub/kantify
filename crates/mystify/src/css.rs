@@ -298,6 +298,8 @@ thread_local! {
     static BASE: Cell<Base> = const { Cell::new(Base::Plain) };
     /// Colors set by extensions.
     static ADDED: Cell<CustomTheme> = Cell::new(CustomTheme::default());
+    /// Dynamic accent color derived from the playing track's album cover.
+    static DYNAMIC_ACCENT: Cell<Option<Color>> = const { Cell::new(None) };
 }
 
 pub fn active() -> CustomTheme {
@@ -311,6 +313,9 @@ pub fn set_active(theme: CustomTheme) {
         theme = theme.over(CustomTheme::terminal(TERMINAL_ACCENT.get()))
     } else if spotify() {
         theme = theme.over(CustomTheme::spotify())
+    }
+    if let Some(accent) = DYNAMIC_ACCENT.get() {
+        theme.accent = Some(accent);
     }
     LIGHT.set(theme.bg_top.is_some_and(|c| c.luma() > 0.5));
     ACTIVE_THEME.with(|cell| *cell.borrow_mut() = theme);
@@ -358,6 +363,21 @@ pub fn set_added(theme: CustomTheme) {
     if ADDED.replace(theme) != theme {
         set_active(OWN.get())
     }
+}
+
+/// Applies or clears a cover-derived dynamic accent color across the UI.
+pub fn set_dynamic_accent(color: Option<Color>) {
+    if DYNAMIC_ACCENT.replace(color) != color {
+        set_active(OWN.get())
+    }
+}
+
+/// Derives a readable, balanced accent color from a raw album cover RGB hex value.
+pub fn cover_accent_color(hex: u32, light: bool) -> Color {
+    let (h, s, v) = Color::hex(hex).to_hsv();
+    let sat = if s < 0.08 { s } else { s.clamp(0.42, 0.84) };
+    let val = if light { v.clamp(0.32, 0.56) } else { v.clamp(0.70, 0.96) };
+    Color::from_hsv(h, sat, val)
 }
 
 pub fn apply_to_context(ctx: &mut Context, default_accent: Color) {
@@ -443,10 +463,18 @@ pub fn ensure_template(path: &Path) {
     }
 }
 
+fn is_css_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("css"))
+}
+
 pub fn open_folder(path: &Path) {
     use std::process::Command;
 
-    ensure_template(path);
+    if is_css_file(path) {
+        ensure_template(path);
+    }
     let Some(parent) = path.parent() else { return };
     #[cfg(windows)]
     {
@@ -474,7 +502,9 @@ pub fn open_folder(path: &Path) {
 
 /// Open a local file with the system default application.
 pub fn open_file(path: &Path) {
-    ensure_template(path);
+    if is_css_file(path) {
+        ensure_template(path);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
@@ -1850,5 +1880,23 @@ mod tests {
 
         drop(watcher);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cover_accent_color_keeps_readable_brightness_for_dark_and_light_themes() {
+        let dark_from_black = cover_accent_color(0x1a0826, false);
+        let light_from_white = cover_accent_color(0xf4e8ff, true);
+        let (_, _, v_dark) = dark_from_black.to_hsv();
+        let (_, _, v_light) = light_from_white.to_hsv();
+        assert!(v_dark >= 0.69 && v_dark <= 0.97, "v_dark={v_dark}");
+        assert!(v_light >= 0.31 && v_light <= 0.57, "v_light={v_light}");
+    }
+
+    #[test]
+    fn open_folder_only_seeds_css_templates() {
+        assert!(is_css_file(Path::new("custom.css")));
+        assert!(is_css_file(Path::new("theme.CSS")));
+        assert!(!is_css_file(Path::new("last-crash.log")));
+        assert!(!is_css_file(Path::new("folder")));
     }
 }

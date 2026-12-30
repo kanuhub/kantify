@@ -14,6 +14,7 @@ impl BarTool {
             Devices => (Icon::Connect, "Devices", Some(Pane::Connect)),
             Output => (Icon::Volume, "Audio output", Some(Pane::AudioOutput)),
             Friends => (Icon::User, "Listening activity", Some(Pane::Friends)),
+            Pitch => (Icon::Sliders, "Pitch shifter", None),
             Mini => (Icon::ArrowsIn, "Mini player", None),
             Full => (Icon::ArrowsOut, "Full screen", None),
             Song => (Icon::Music, "Song options", None),
@@ -201,7 +202,8 @@ impl Movie {
         if self.frames.is_empty() {
             return;
         }
-        if playing {
+        let active = playing && ui.ctx.input.focused;
+        if active {
             let dt = (ui.ctx.time - self.start) * FPS;
             ui.ctx.request_repaint_after(Duration::from_secs_f64(
                 ((1. - dt.fract()) / FPS).max(0.005),
@@ -209,7 +211,7 @@ impl Movie {
         } else {
             self.start = ui.ctx.time - self.last as f64 / FPS
         }
-        let idx = if playing {
+        let idx = if active {
             ((ui.ctx.time - self.start) * FPS) as usize % self.frames.len()
         } else {
             self.last
@@ -227,14 +229,19 @@ impl Movie {
         }
     }
 }
-fn displayed_progress(position_ms: u64, duration_ms: u64, seek: Option<f32>) -> f32 {
+fn displayed_progress_step(position_ms: u64, duration_ms: u64, seek: Option<f32>, step_ms: u64) -> f32 {
     if let Some(seek) = seek {
         return seek.clamp(0., 1.);
     }
+    let step = step_ms.max(1);
+    let ms = position_ms / step * step;
+    (ms as f32 / duration_ms.max(1) as f32).clamp(0., 1.)
+}
+#[cfg(test)]
+fn displayed_progress(position_ms: u64, duration_ms: u64, seek: Option<f32>) -> f32 {
     // Match the normal 8 Hz playback tick so a 60 fps lyric sweep does not
     // redraw the distant progress bar and its glass every frame.
-    let ms = position_ms / 125 * 125;
-    (ms as f32 / duration_ms.max(1) as f32).clamp(0., 1.)
+    displayed_progress_step(position_ms, duration_ms, seek, 125)
 }
 pub fn active_line(l: &lyrics::Lyrics, ms: u64) -> Option<usize> {
     if l.sync_type == "UNSYNCED" {
@@ -321,7 +328,14 @@ impl TempoBlock {
 impl Desk {
     pub fn progress(&mut self, ui: &mut Ui, a: Rect) {
         let duration = self.audio.duration_ms.max(1);
-        let mut pos = displayed_progress(self.audio.position_ms, duration, self.v.seek);
+        let step_ms = if !ui.ctx.input.focused {
+            1000
+        } else if ui.ctx.quality == Quality::Low {
+            500
+        } else {
+            250
+        };
+        let mut pos = displayed_progress_step(self.audio.position_ms, duration, self.v.seek, step_ms);
         // The terminal bar is thin in height and takes the whole width, with the times on it.
         if css::terminal() && a.height() < 20. {
             let id = ui.make_id("seek-line");
@@ -659,7 +673,7 @@ impl Desk {
                 .map_or(0., |line| ui.ctx.measure(line, size * 0.74, Weight::Medium).x);
             title.max(artists + if t.explicit { EXPLICIT_BADGE_ADVANCE } else { 0. }).max(quality_w).ceil()
         };
-        let can_like = !local_files::is_local_uri(&t.uri) && t.narration.is_none();
+        let can_like = t.narration.is_none();
         let show_heart;
         if let Some(b) = show_tempo {
             // Tempo sits right after the text, with the heart after it as on Spotify's bar.
@@ -888,16 +902,44 @@ impl Desk {
         let w = a.width();
         let volume = (108. + (w - COMPACT_BAR) * 0.22).clamp(108., 162.);
         let x = w - 152. - volume;
+        let show_pitch = w >= COMPACT_BAR + 40. && !self.extra.bar_tools.0.contains(&BarTool::Pitch);
+        let pitch_reserve = if show_pitch { 38. } else { 0. };
+        if show_pitch {
+            self.pitch_bar_button(ui, sub(a, x - 38., y, 34., 34.));
+        }
         self.volume(ui, sub(a, x, y, volume, 34.));
         self.bar_buttons(ui, a, y);
-        let width = (w * 0.4).min(cap).min(x - 246.).max(212.);
-        ((w * 0.5).min(x - 8. - width * 0.5), width)
+        let left_edge = x - pitch_reserve;
+        let width = (w * 0.4).min(cap).min(left_edge - 246.).max(212.);
+        ((w * 0.5).min(left_edge - 8. - width * 0.5), width)
+    }
+
+    pub fn pitch_popup_id() -> Id {
+        Id::new("pitch-shifter-popup")
+    }
+
+    fn pitch_bar_button(&mut self, ui: &mut Ui, b: Rect) {
+        self.v.pitch_anchor = b;
+        let st = self.extra.pitch_semitones_sanitized();
+        let active = st.abs() >= 0.05 || ui.ctx.popup_open(Self::pitch_popup_id());
+        let tip = if st.abs() >= 0.05 {
+            format!("{} ({})", tr("Pitch shifter"), equalizer::pitch_short_label(st))
+        } else {
+            tr("Pitch shifter").to_owned()
+        };
+        if icon(ui, "bar-pitch", b, Icon::Sliders, &tip, active) {
+            ui.ctx.toggle_popup(Self::pitch_popup_id());
+        }
+        if st.abs() >= 0.05 {
+            let dot = Rect::from_center_size(vec2(b.right() - 6., b.top() + 7.), Vec2::splat(6.));
+            ui.painter().fill(dot, Corner::Capsule, accent_color());
+        }
     }
 
     fn tool_enabled(&self, tool: BarTool) -> bool {
         match tool {
             BarTool::Shuffle | BarTool::Repeat => self.audio.context_uri != mystify_core::dj::URI,
-            BarTool::Like => self.audio.now_playing.as_ref().is_some_and(|t| t.narration.is_none() && !local_files::is_local_uri(&t.uri)),
+            BarTool::Like => self.audio.now_playing.as_ref().is_some_and(|t| t.narration.is_none()),
             BarTool::Mini => self.can_mini_player(),
             BarTool::Song => self.audio.now_playing.as_ref().is_some_and(|t| t.narration.is_none()),
             BarTool::Canvas => self.movie.available == Some(true),
@@ -924,6 +966,7 @@ impl Desk {
             BarTool::Repeat => self.audio.repeat != RepeatMode::Off,
             BarTool::Like => self.audio.now_playing.as_ref().is_some_and(|t| self.saved(&t.uri)),
             BarTool::Canvas => self.extra.canvas,
+            BarTool::Pitch => self.extra.pitch_semitones_sanitized().abs() >= 0.05 || false,
             BarTool::Full => self.v.fullscreen,
             BarTool::Lyrics => self.v.lyrics_open || self.v.pane == Pane::Lyrics,
             _ => tool.info().2 == Some(self.v.pane),
@@ -955,6 +998,12 @@ impl Desk {
                     self.extra.canvas ^= true;
                     self.save();
                 }
+                BarTool::Pitch => {
+                    if self.v.pitch_anchor.width() <= 0. {
+                        self.v.pitch_anchor = self.v.more;
+                    }
+                    ctx.toggle_popup(Self::pitch_popup_id());
+                }
                 _ => (),
             }
         }
@@ -964,6 +1013,9 @@ impl Desk {
         let x = a.width() - 146.;
         for (slot, tool) in self.extra.bar_tools.0.into_iter().enumerate() {
             let b = sub(a, x + slot as f32 * 34., y, 34., 34.);
+            if tool == BarTool::Pitch {
+                self.v.pitch_anchor = b;
+            }
             let (glyph, label) = self.tool_label(tool);
             let key = ("bar-tool", slot);
             let id = ui.make_id(key);
@@ -996,6 +1048,10 @@ impl Desk {
                 }
             } else if clicked && enabled {
                 self.run_tool(ui.ctx, tool);
+            }
+            if tool == BarTool::Devices && self.jam_active() {
+                let dot = Rect::from_center_size(vec2(b.right() - 6., b.top() + 7.), Vec2::splat(6.));
+                ui.painter().fill(dot, Corner::Capsule, accent_color());
             }
         }
         self.more_button(ui, sub(a, x + 102., y, 34., 34.))
@@ -1041,7 +1097,10 @@ impl Desk {
         }
         self.v.pane = if self.v.pane == pane { Pane::None } else { pane };
         match self.v.pane {
-            Pane::Connect => self.connect.refresh(),
+            Pane::Connect => {
+                self.connect.refresh();
+                self.jam_sync();
+            }
             Pane::AudioOutput if self.v.outputs.is_none() => self.jobs.outputs(),
             Pane::Friends => self.refresh_friends(false),
             _ => (),
@@ -1095,7 +1154,7 @@ impl Desk {
                 center(ui, hint, tr("Drag onto a player button"), 12., Weight::Medium, MUTED);
             }
             use BarTool::*;
-            for tool in [Shuffle, Repeat, Like, Song, Lyrics, Queue, Details, Friends, Devices, Output, Canvas, Mini, Full] {
+            for tool in [Shuffle, Repeat, Like, Song, Lyrics, Queue, Details, Friends, Devices, Output, Pitch, Canvas, Mini, Full] {
                 if width >= COMPACT_BAR && matches!(tool, Shuffle | Repeat | Like) {
                     continue;
                 }
@@ -1548,6 +1607,11 @@ mod tests {
         assert_eq!(displayed_progress(125, 1000, None), 0.125);
         assert_eq!(displayed_progress(999, 1000, None), 0.875);
         assert_eq!(displayed_progress(999, 1000, Some(0.42)), 0.42);
+        assert_eq!(displayed_progress_step(999, 1000, None, 1000), 0.);
+        assert_eq!(displayed_progress_step(1000, 2000, None, 1000), 0.5);
+        assert_eq!(displayed_progress_step(249, 1000, None, 250), 0.);
+        assert_eq!(displayed_progress_step(250, 1000, None, 250), 0.25);
+        assert_eq!(displayed_progress_step(123, 1000, Some(0.33), 1000), 0.33);
     }
     #[test]
     fn canvas_metadata_errors_are_retried_not_cached_missing() {

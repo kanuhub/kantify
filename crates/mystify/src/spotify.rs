@@ -327,7 +327,8 @@ impl Desk {
         self.playlist_find_bar(ctx, list_find_rect, list_find, 1.);
         self.recent_searches(ctx);
         self.library_menu(ctx);
-        self.more_menu(ctx, f32::MAX)
+        self.more_menu(ctx, f32::MAX);
+        self.pitch_popup(ctx)
     }
     /// The color Spotify picked for a cover, or its average, dark enough for white text.
     pub fn cover_color(&self, art: Option<(&ImageSet, Option<u32>)>) -> Color {
@@ -352,9 +353,6 @@ impl Desk {
         let t = ((self.v.page_scroll - start) / (end - start)).clamp(0., 1.);
         if t <= 0.001 {
             return;
-        }
-        if t < 1. {
-            ctx.request_repaint();
         }
         let t = t * t * (3. - 2. * t);
         let height = 58.;
@@ -520,6 +518,7 @@ impl Desk {
             }
             for (i, label, route, on) in [
                 (Icon::Layers, "Extensions", Route::extensions(), matches!(self.route, Route::Extensions(_))),
+                (Icon::Sparkles, "What's New", Route::Releases, self.route == Route::Releases),
                 (Icon::Folder, "Local files", Route::Files, self.route == Route::Files),
                 (Icon::Clock, "History", Route::Listening, self.route == Route::Listening),
             ] {
@@ -582,6 +581,7 @@ impl Desk {
         let a = ui.available();
         let w = a.width() - 32.;
         let shift = self.spotify_download_header(ui, a);
+        let shift = shift + self.offline_banner(ui, a, 8. + shift);
         let b = sub(a, 16., 12. + shift, w, 40.);
         let title = tr("Your Library");
         let name = ui.ctx.measure(title, 16., Weight::Bold).x + 36.;
@@ -617,9 +617,12 @@ impl Desk {
         }
         let y = 72. + shift + self.kinds(ui, sub(a, 16., 64. + shift, w, 28.));
         let c = sub(a, 16., y, w, 36.);
+        let is_grid = self.extra.library_view.is_grid();
+        let view_icon = if is_grid { Icon::List } else { Icon::Grid };
+        let view_tip = if is_grid { tr("Switch to list view") } else { tr("Switch to grid view") };
         if self.v.library_search {
-            self.library_field(ui, sub(c, 0., 0., w - 76., 36.));
-            if icon(ui, "close-search", sub(c, w - 68., 2., 32., 32.), Icon::Close, tr("Close"), false) {
+            self.library_field(ui, sub(c, 0., 0., w - 110., 36.));
+            if icon(ui, "close-search", sub(c, w - 102., 2., 32., 32.), Icon::Close, tr("Close"), false) {
                 self.search_library(ui.ctx, false)
             }
         } else {
@@ -627,7 +630,11 @@ impl Desk {
                 self.search_library(ui.ctx, true)
             }
             let sort = LibrarySort::ALL[self.extra.library_sort as usize].1;
-            right(ui, sub(c, 40., 0., w - 76., 36.), tr(sort), 14., Weight::Regular, MUTED)
+            right(ui, sub(c, 40., 0., w - 110., 36.), tr(sort), 14., Weight::Regular, MUTED)
+        }
+        if icon(ui, "toggle-grid", sub(c, w - 66., 2., 32., 32.), view_icon, view_tip, is_grid) {
+            self.extra.library_view = self.extra.library_view.toggle_grid();
+            self.save();
         }
         self.sort_button(ui, sub(c, w - 32., 2., 32., 32.), tr("Sort and view"));
         let bottom = self.update_banner(ui, a);
@@ -650,6 +657,7 @@ impl Desk {
             self.popup(ui.ctx, Menu::Create)
         }
         let shift = self.spotify_rail_download(ui, a);
+        let shift = shift + self.offline_rail_badge(ui, a, 94. + shift);
         self.items(ui, Rect { min: vec2(a.left(), a.top() + 96. + shift), max: a.max }, true)
     }
     fn lyrics_page(&mut self, ctx: &mut Context, a: Rect, song: &Track, shown: f32) {

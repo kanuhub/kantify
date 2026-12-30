@@ -112,7 +112,7 @@ impl Desk {
     }
     /// One line of chips, and all of them when asked for. Nothing until Spotify has named some.
     pub fn mood_chips(&mut self, ui: &mut Ui, tracks: &[Track], order: &Rc<Vec<usize>>) {
-        if !self.v.rendering_old {
+        if !self.v.rendering_old && !self.v.offline {
             let missing = self.v.moods.missing(tracks);
             if !missing.is_empty() {
                 self.jobs.tags(missing);

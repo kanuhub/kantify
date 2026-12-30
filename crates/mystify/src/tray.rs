@@ -35,6 +35,12 @@ pub fn show() {
     imp::push(Command::Show)
 }
 
+/// Plays or pauses as the play button does, which starts Liked Songs when nothing is loaded.
+#[cfg(target_os = "linux")]
+pub fn toggle() {
+    imp::push(Command::Toggle)
+}
+
 pub fn next() -> Option<Command> {
     imp::next()
 }
@@ -189,9 +195,12 @@ mod imp {
         fn icon_theme_path(&self) -> String {
             String::new()
         }
+        // No icon named "mystify" is installed in any icon theme, and bars that
+        // prefer the name draw a missing-icon square instead of the picture.
+        // With no name they use `icon_pixmap`.
         #[zbus(property)]
         fn icon_name(&self) -> String {
-            "kantify".into()
+            String::new()
         }
         #[zbus(property)]
         fn icon_pixmap(&self) -> Vec<Pixmap> {
@@ -220,7 +229,7 @@ mod imp {
         #[zbus(property)]
         fn tool_tip(&self) -> (String, Vec<Pixmap>, String, String) {
             let t = tip();
-            ("kantify".into(), icon_pixmap(), t.clone(), t)
+            (String::new(), icon_pixmap(), t.clone(), t)
         }
         #[zbus(property)]
         fn item_is_menu(&self) -> bool {

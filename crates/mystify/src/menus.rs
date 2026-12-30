@@ -17,6 +17,7 @@ pub struct MenuExit {
 #[derive(Clone)]
 pub enum Menu {
     ShuffleStyle,
+    TrackColumns,
     Lyric {
         line: String,
         full: String,
@@ -29,6 +30,7 @@ pub enum Menu {
         folder: bool,
     },
     Delete(String, String),
+    RemoveDownload(String, String),
     PlaylistAdd(LibraryItem, Box<Track>, AddCheck),
     /// Something an extension has to say, optionally with sections, progress, and action buttons.
     Message {
@@ -84,7 +86,7 @@ impl Menu {
     }
     /// A box in the middle of the window, in place of a list of actions. Signing out has its own.
     fn is_dialog(&self) -> bool {
-        matches!(self, Edit { .. } | Delete(..) | PlaylistAdd(..) | Clear | ProfileEdit { .. } | Message { .. })
+        matches!(self, Edit { .. } | Delete(..) | RemoveDownload(..) | PlaylistAdd(..) | Clear | ProfileEdit { .. } | Message { .. })
     }
     fn key(&self) -> String {
         match self {
@@ -99,10 +101,12 @@ impl Menu {
             Library(i) => format!("library:{}", i.uri),
             Details(u, ..) => format!("details:{u}"),
             ShuffleStyle => "shuffle-style".into(),
+            TrackColumns => "track-columns".into(),
             Lyric { .. } => "lyric".into(),
             Create => "create".into(),
             Edit { uri, folder, .. } => format!("edit:{uri}:{folder}"),
             Delete(u, _) => format!("delete:{u}"),
+            RemoveDownload(u, _) => format!("remove-download:{u}"),
             PlaylistAdd(item, track, _) => format!("add:{}:{}", item.uri, track.uri),
             Message { from, title, .. } => format!("message:{from}:{title}"),
             Move(u) => format!("move:{u}"),
@@ -418,7 +422,7 @@ impl Desk {
     }
 
     /// Dialogs sit in the middle of the window, menus where they were opened.
-    fn menu_area(&self, ctx: &Context, m: &Menu, entries: &[Entry]) -> Rect {
+    fn menu_area(&self, ctx: &mut Context, m: &Menu, entries: &[Entry]) -> Rect {
         let size = Self::menu_size(ctx, m, entries);
         if m.is_dialog() || matches!(m, Logout) {
             Rect::from_center_size(ctx.screen.center(), size)
@@ -426,7 +430,7 @@ impl Desk {
             Rect::from_min_size(self.v.menu_pos, size).clamp_inside(ctx.screen.shrink(12.))
         }
     }
-    fn menu_size(ctx: &Context, m: &Menu, entries: &[Entry]) -> Vec2 {
+    fn menu_size(ctx: &mut Context, m: &Menu, entries: &[Entry]) -> Vec2 {
         let dialog = m.is_dialog();
         let w = if matches!(m, ProfileEdit { .. }) {
             448.
@@ -434,7 +438,21 @@ impl Desk {
             520.
         } else if dialog {
             428.
-        } else if matches!(m, Song(..)) || matches!(m, Artist { .. }) {
+        } else if matches!(m, ShuffleStyle) {
+            let max_w = (ctx.screen.width() - 24.).clamp(278., 380.);
+            entries
+                .iter()
+                .map(|e| {
+                    let lw = ctx.measure(&e.label, 14.5, Weight::Medium).x;
+                    let hw = e
+                        .hint
+                        .as_deref()
+                        .map_or(0., |h| ctx.measure(h, 12.5, Weight::Medium).x + 20.);
+                    lw + hw + MENU_PAD * 2. + 66.
+                })
+                .fold(278_f32, f32::max)
+                .min(max_w)
+        } else if matches!(m, Song(..)) || matches!(m, Artist { .. }) || matches!(m, TrackColumns) {
             286.
         } else {
             278.
@@ -448,7 +466,8 @@ impl Desk {
             Edit { uri, folder, .. } if !uri.is_empty() && !*folder => 300.,
             Edit { .. } => 200.,
             ProfileEdit { .. } => 330.,
-            Delete(..) | PlaylistAdd(..) | Clear => 206.,
+            Delete(..) | RemoveDownload(..) | PlaylistAdd(..) | Clear => 206.,
+            TrackColumns => 252.,
             // About as much as the text needs. The rest scrolls.
             Message { body, sections, progress, .. } => {
                 let mut lines: usize = body.lines().map(|l| l.chars().count().div_ceil(48).max(1)).sum();
@@ -606,8 +625,9 @@ impl Desk {
                     PlaylistAdd(item, track, status) => {
                         selected = add_dialog(ui, a, item, track, *status, &mut close);
                     }
-                    Delete(..) | Clear => selected = self.confirm_dialog(ui, a, &m, &mut close),
+                    Delete(..) | RemoveDownload(..) | Clear => selected = self.confirm_dialog(ui, a, &m, &mut close),
                     ProfileEdit { .. } => self.profile_dialog(ui, &mut m, &mut close),
+                    TrackColumns => self.track_columns_menu(ui),
                     _ => rows = menu_rows(ui, entries),
                 }
             });
@@ -682,6 +702,186 @@ impl Desk {
             self.dismiss_menu(ctx, m, false);
         } else {
             self.v.menu = Some(m);
+        }
+    }
+
+    fn track_columns_menu(&mut self, ui: &mut Ui) {
+        ui.spacing = 0.;
+        let head = row(ui, 28.);
+        let title = tr("Columns");
+        let hint = tr("Drag headers");
+        let tw = ui.ctx.measure(title, 12.5, Weight::Semibold).x;
+        let hw = ui.ctx.measure(hint, 11.5, Weight::Regular).x;
+        text(
+            ui,
+            sub(head, 12., 0., (head.width() - 24.).min(tw + 2.), 24.),
+            title,
+            12.5,
+            Weight::Semibold,
+            muted_color(),
+        );
+        if tw + hw + 34. <= head.width() {
+            right(
+                ui,
+                sub(head, head.width() - 12. - hw - 2., 0., hw + 2., 24.),
+                hint,
+                11.5,
+                Weight::Regular,
+                faint_color(),
+            );
+        }
+        let order = self.extra.track_columns.ordered();
+        for (idx, col) in order.into_iter().enumerate() {
+            let b = row(ui, ROW_H);
+            let visible = self.extra.track_columns.is_visible(col);
+            let left_btn = sub(b, b.width() - 56., (b.height() - 24.) * 0.5, 24., 24.);
+            let right_btn = sub(b, b.width() - 28., (b.height() - 24.) * 0.5, 24., 24.);
+            let toggle_w = (left_btn.left() - 6. - b.left()).max(80.);
+            let toggle_rect = rect(b.left(), b.top(), toggle_w, b.height());
+            let (r, hv) = hit(ui, ("col-toggle", col), toggle_rect, tr(col.label()));
+            let down = press(ui, &r);
+            let item = toggle_rect.shrink(down * 1.5);
+            let mut p = ui.painter();
+            p.fill(item, 12., tone(0.105 * hv));
+            p.stroke(item, 12., 1., tone(0.075 * hv));
+            let c = vec2(item.left() + 20., item.center().y);
+            if visible {
+                p.icon(c, 18., Icon::CheckCircle, accent_color());
+            } else {
+                p.stroke(
+                    Rect::from_center_size(c, Vec2::splat(16.5)),
+                    Corner::Capsule,
+                    1.5,
+                    muted_color().fade(0.45 + 0.3 * hv),
+                );
+            }
+            drop(p);
+            let label_color = if visible {
+                text_color()
+            } else {
+                muted_color().lerp(text_color(), hv * 0.4)
+            };
+            text(
+                ui,
+                rect(
+                    item.left() + 42.,
+                    item.top(),
+                    (item.right() - item.left() - 48.).max(20.),
+                    item.height(),
+                ),
+                tr(col.label()),
+                14.5,
+                Weight::Medium,
+                label_color,
+            );
+            if r.clicked() {
+                self.extra.track_columns.toggle(col);
+                self.save();
+            }
+            if idx > 0 {
+                let (lr, lhv) = hit(ui, ("col-left", col), left_btn, tr("Move left"));
+                ui.painter().fill(left_btn, Corner::Capsule, tone(0.12 * lhv));
+                ui.painter().icon(
+                    left_btn.center(),
+                    14.,
+                    Icon::ChevronLeft,
+                    muted_color().lerp(text_color(), lhv),
+                );
+                if lr.hovered {
+                    tooltip(ui.ctx, lr.id, left_btn, tr("Move left"));
+                }
+                if lr.clicked() && self.extra.track_columns.move_step(col, -1) {
+                    self.save();
+                }
+            } else {
+                ui.painter().icon(
+                    left_btn.center(),
+                    14.,
+                    Icon::ChevronLeft,
+                    muted_color().fade(0.25),
+                );
+            }
+            if idx < 3 {
+                let (rr, rhv) = hit(ui, ("col-right", col), right_btn, tr("Move right"));
+                ui.painter().fill(right_btn, Corner::Capsule, tone(0.12 * rhv));
+                ui.painter().icon(
+                    right_btn.center(),
+                    14.,
+                    Icon::ChevronRight,
+                    muted_color().lerp(text_color(), rhv),
+                );
+                if rr.hovered {
+                    tooltip(ui.ctx, rr.id, right_btn, tr("Move right"));
+                }
+                if rr.clicked() && self.extra.track_columns.move_step(col, 1) {
+                    self.save();
+                }
+            } else {
+                ui.painter().icon(
+                    right_btn.center(),
+                    14.,
+                    Icon::ChevronRight,
+                    muted_color().fade(0.25),
+                );
+            }
+        }
+        let sp = row(ui, DIVIDER_H);
+        ui.painter().fill(
+            rect(sp.left() + 11., sp.center().y, sp.width() - 22., 1.),
+            0.,
+            tone(0.09),
+        );
+        let b = row(ui, ROW_H);
+        let can_reset = !self.extra.track_columns.is_default();
+        if can_reset {
+            let (r, hv) = hit(ui, "col-reset", b, tr("Reset columns"));
+            let down = press(ui, &r);
+            let item = b.shrink(down * 1.5);
+            let mut p = ui.painter();
+            p.fill(item, 12., tone(0.105 * hv));
+            p.stroke(item, 12., 1., tone(0.075 * hv));
+            p.icon(
+                vec2(item.left() + 20., item.center().y),
+                17.,
+                Icon::Undo,
+                muted_color().lerp(text_color(), hv),
+            );
+            drop(p);
+            text(
+                ui,
+                rect(
+                    item.left() + 42.,
+                    item.top(),
+                    (item.width() - 56.).max(20.),
+                    ROW_H,
+                ),
+                tr("Reset columns"),
+                14.5,
+                Weight::Medium,
+                text_color().lerp(muted_color(), 0.08 * (1. - hv)),
+            );
+            if r.clicked() {
+                self.extra.track_columns.reset();
+                self.save();
+            }
+        } else {
+            let old = ui.opacity;
+            ui.opacity *= 0.4;
+            ui.painter().icon(
+                vec2(b.left() + 20., b.center().y),
+                17.,
+                Icon::Undo,
+                muted_color(),
+            );
+            text(
+                ui,
+                rect(b.left() + 42., b.top(), (b.width() - 56.).max(20.), ROW_H),
+                tr("Reset columns"),
+                14.5,
+                Weight::Medium,
+                faint_color(),
+            );
+            ui.opacity = old;
         }
     }
 }

@@ -57,6 +57,47 @@ impl Route {
             _ => "",
         }
     }
+    /// Privacy-safe route classification without IDs, URIs, usernames, or search queries.
+    pub fn kind_label(&self) -> &'static str {
+        match self {
+            Self::Home(_) => "Home",
+            Self::Search(_) => "Search",
+            Self::Library(_) => "Library",
+            Self::Item(u, _) => {
+                if u == LIKED || u == LIKED_SONGS_URI {
+                    "LikedSongs"
+                } else if u == LOCAL {
+                    "LocalFiles"
+                } else if u.starts_with("spotify:playlist:") {
+                    "Playlist"
+                } else if u.starts_with("spotify:album:") {
+                    "Album"
+                } else if u.starts_with("spotify:artist:") {
+                    "Artist"
+                } else if u.starts_with("spotify:track:") {
+                    "Track"
+                } else if u.starts_with("spotify:show:") {
+                    "Show"
+                } else if u.starts_with("spotify:episode:") {
+                    "Episode"
+                } else {
+                    "Item"
+                }
+            }
+            Self::LikedBy(_) => "LikedBy",
+            Self::Recents(_) => "Recents",
+            Self::Releases => "Releases",
+            Self::Files => "Files",
+            Self::Listening => "Listening",
+            Self::Discover => "Discover",
+            Self::Settings => "Settings",
+            Self::Extensions(_) => "Extensions",
+            Self::Profile => "Profile",
+            Self::Lyrics(_) => "Lyrics",
+            Self::User(_) => "User",
+            Self::Cards(_) => "Cards",
+        }
+    }
     pub fn link(raw: &str) -> Option<Self> {
         let raw = found::list_of(raw.trim());
         if raw.starts_with(moods::CONTEXT) {
@@ -245,7 +286,7 @@ pub fn apply_playlist_covers(page: &mut Page, covers: &HashMap<String, String>) 
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum BarTool {
-    Lyrics, Queue, Details, Devices, Output, Friends, Mini, Full, Song, Canvas, Shuffle, Repeat, Like,
+    Lyrics, Queue, Details, Devices, Output, Friends, Pitch, Mini, Full, Song, Canvas, Shuffle, Repeat, Like,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -365,9 +406,9 @@ pub enum ExtensionsView {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FpsLimit {
+    #[default]
     Fps60,
     Fps90,
-    #[default]
     #[serde(alias = "Monitor")]
     Adaptive,
 }
@@ -464,6 +505,52 @@ impl LibraryView {
         (Self::CompactGrid, "Compact grid", Icon::GridSmall),
         (Self::Grid, "Default grid", Icon::Grid),
     ];
+
+    pub fn is_grid(self) -> bool {
+        matches!(self, Self::Grid | Self::CompactGrid)
+    }
+
+    pub fn toggle_grid(self) -> Self {
+        match self {
+            Self::List => Self::Grid,
+            Self::CompactList => Self::CompactGrid,
+            Self::Grid => Self::List,
+            Self::CompactGrid => Self::CompactList,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct JamUiState {
+    pub session: Option<mystify_core::jam::JamSession>,
+    pub invite_url: Option<String>,
+    pub join_input: String,
+    pub join_mode: mystify_core::jam::JamJoinMode,
+    pub preview: Option<(String, mystify_core::jam::JamSession)>,
+    pub busy: bool,
+    pub error: Option<String>,
+    pub started_locally: bool,
+    pub join_box_open: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LocalMusicTab {
+    #[default]
+    Overview,
+    Songs,
+    Albums,
+    Artists,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum LocalMusicFocus {
+    #[default]
+    All,
+    Album {
+        album: String,
+        artist: String,
+    },
+    Artist(String),
 }
 /// Order of the library. Pinned entries stay on top in all of them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -508,7 +595,7 @@ impl Graphics {
         ctx.quality = match self {
             Self::Off => Quality::Low,
             _ if eco => Quality::Low,
-            Self::Maximum => Quality::Full,
+            Self::Maximum => Quality::Auto,
             Self::Medium => Quality::Reduced,
         };
         ctx.theme.reduce_motion = reduce || self == Self::Off;
@@ -524,6 +611,18 @@ impl Graphics {
 }
 
 impl Extras {
+    pub fn lighter_animations(&self) -> bool {
+        self.eco || self.graphics == Graphics::Medium
+    }
+
+    pub fn frame_limit(&self) -> FpsLimit {
+        self.fps_limit.unwrap_or(if self.graphics != Graphics::Maximum {
+            FpsLimit::Fps60
+        } else {
+            FpsLimit::Adaptive
+        })
+    }
+
     pub const MAX_TRACK_OFFSET_MS: i32 = 30_000;
 
     pub fn track_offset(&self, uri: &str) -> i32 {
@@ -686,21 +785,222 @@ impl VolumeLevel {
     }
 }
 
-/// Which optional columns are hidden in playlist and album track lists.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// Optional columns in playlist and album track lists (Title is always first).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum TrackColumn {
+    Album,
+    Plays,
+    Added,
+    Time,
+}
+
+impl TrackColumn {
+    pub const DEFAULT_ORDER: [Self; 4] = [Self::Album, Self::Plays, Self::Added, Self::Time];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Album => "Album",
+            Self::Plays => "Plays",
+            Self::Added => "Date added",
+            Self::Time => "Time",
+        }
+    }
+}
+
+/// Which optional columns are hidden in playlist and album track lists, their order, and custom widths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct TrackColumns {
     pub hide_album: bool,
     pub hide_added: bool,
     pub hide_plays: bool,
     pub hide_time: bool,
+    pub order: [TrackColumn; 4],
+    /// Tenths of a percent of the Title + Album pool given to Title (`0` = auto 580).
+    pub title_pct: u16,
+    /// Custom width for the Plays column in points (`0` = auto 92).
+    pub plays_w: u16,
+    /// Custom width for the Date added column in points (`0` = auto 132).
+    pub added_w: u16,
+    /// Custom width for the Time column in points (`0` = auto 50).
+    pub time_w: u16,
 }
+
+impl Default for TrackColumns {
+    fn default() -> Self {
+        Self {
+            hide_album: false,
+            hide_added: false,
+            hide_plays: false,
+            hide_time: false,
+            order: TrackColumn::DEFAULT_ORDER,
+            title_pct: 0,
+            plays_w: 0,
+            added_w: 0,
+            time_w: 0,
+        }
+    }
+}
+
 impl TrackColumns {
+    pub const DEFAULT_TITLE_SHARE: f32 = 0.58;
+    pub const MIN_TITLE_PCT: u16 = 180;
+    pub const MAX_TITLE_PCT: u16 = 840;
+    pub const MIN_PLAYS_W: f32 = 52.;
+    pub const DEFAULT_PLAYS_W: f32 = 92.;
+    pub const MAX_PLAYS_W: f32 = 180.;
+    pub const MIN_ADDED_W: f32 = 68.;
+    pub const DEFAULT_ADDED_W: f32 = 132.;
+    pub const MAX_ADDED_W: f32 = 240.;
+    pub const MIN_TIME_W: f32 = 42.;
+    pub const DEFAULT_TIME_W: f32 = 50.;
+    pub const MAX_TIME_W: f32 = 100.;
+
+    #[cfg(test)]
     pub fn visible_count(&self) -> usize {
         usize::from(!self.hide_album)
             + usize::from(!self.hide_added)
             + usize::from(!self.hide_plays)
             + usize::from(!self.hide_time)
+    }
+
+    pub fn title_share(&self) -> f32 {
+        if self.title_pct == 0 {
+            Self::DEFAULT_TITLE_SHARE
+        } else {
+            f32::from(self.title_pct.clamp(Self::MIN_TITLE_PCT, Self::MAX_TITLE_PCT)) / 1000.
+        }
+    }
+
+    pub fn plays_width(&self) -> f32 {
+        if self.plays_w == 0 {
+            Self::DEFAULT_PLAYS_W
+        } else {
+            f32::from(self.plays_w).clamp(Self::MIN_PLAYS_W, Self::MAX_PLAYS_W)
+        }
+    }
+
+    pub fn added_width(&self) -> f32 {
+        if self.added_w == 0 {
+            Self::DEFAULT_ADDED_W
+        } else {
+            f32::from(self.added_w).clamp(Self::MIN_ADDED_W, Self::MAX_ADDED_W)
+        }
+    }
+
+    pub fn time_width(&self) -> f32 {
+        if self.time_w == 0 {
+            Self::DEFAULT_TIME_W
+        } else {
+            f32::from(self.time_w).clamp(Self::MIN_TIME_W, Self::MAX_TIME_W)
+        }
+    }
+
+    pub fn has_custom_widths(&self) -> bool {
+        self.title_pct != 0 || self.plays_w != 0 || self.added_w != 0 || self.time_w != 0
+    }
+
+    pub fn reset_widths(&mut self) {
+        self.title_pct = 0;
+        self.plays_w = 0;
+        self.added_w = 0;
+        self.time_w = 0;
+    }
+
+    /// Returns a guaranteed deduplicated permutation of all four optional columns.
+    pub fn ordered(&self) -> [TrackColumn; 4] {
+        let mut out = [TrackColumn::Album; 4];
+        let mut len = 0;
+        for col in self.order.into_iter().chain(TrackColumn::DEFAULT_ORDER) {
+            if !out[..len].contains(&col) {
+                out[len] = col;
+                len += 1;
+                if len == 4 {
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    pub fn is_hidden(&self, col: TrackColumn) -> bool {
+        match col {
+            TrackColumn::Album => self.hide_album,
+            TrackColumn::Plays => self.hide_plays,
+            TrackColumn::Added => self.hide_added,
+            TrackColumn::Time => self.hide_time,
+        }
+    }
+
+    pub fn is_visible(&self, col: TrackColumn) -> bool {
+        !self.is_hidden(col)
+    }
+
+    pub fn toggle(&mut self, col: TrackColumn) {
+        match col {
+            TrackColumn::Album => self.hide_album ^= true,
+            TrackColumn::Plays => self.hide_plays ^= true,
+            TrackColumn::Added => self.hide_added ^= true,
+            TrackColumn::Time => self.hide_time ^= true,
+        }
+    }
+
+    /// Moves `dragged` before or after `target`. Returns `true` if the order changed.
+    pub fn move_column(&mut self, dragged: TrackColumn, target: TrackColumn, after: bool) -> bool {
+        if dragged == target {
+            return false;
+        }
+        let current = self.ordered();
+        let mut rest = [TrackColumn::Album; 3];
+        let mut len = 0;
+        for col in current {
+            if col != dragged {
+                rest[len] = col;
+                len += 1;
+            }
+        }
+        let Some(pos) = rest.iter().position(|&c| c == target) else {
+            return false;
+        };
+        let insert_at = pos + usize::from(after);
+        let mut next = [TrackColumn::Album; 4];
+        let mut src = 0;
+        for (i, slot) in next.iter_mut().enumerate() {
+            if i == insert_at {
+                *slot = dragged;
+            } else {
+                *slot = rest[src];
+                src += 1;
+            }
+        }
+        if next == current {
+            return false;
+        }
+        self.order = next;
+        true
+    }
+
+    /// Moves `col` one slot left (`delta = -1`) or right (`delta = 1`). Returns `true` if changed.
+    pub fn move_step(&mut self, col: TrackColumn, delta: isize) -> bool {
+        let mut current = self.ordered();
+        let Some(idx) = current.iter().position(|&c| c == col) else {
+            return false;
+        };
+        let next_idx = idx as isize + delta;
+        if !(0..4).contains(&next_idx) {
+            return false;
+        }
+        current.swap(idx, next_idx as usize);
+        self.order = current;
+        true
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
     }
 }
 
@@ -754,6 +1054,15 @@ pub struct Extras {
     /// The colors of the background drift while a song plays.
     #[serde(default)]
     pub moving_background: bool,
+    /// Extract a readable accent color automatically from the currently playing cover art.
+    #[serde(default)]
+    pub dynamic_accent: bool,
+    /// Optional custom blur radius (in points, 0..=64) for Liquid Glass panels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glass_blur: Option<f32>,
+    /// Optional custom glass tint opacity (0.0..=1.0) for Liquid Glass panels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glass_opacity: Option<f32>,
     /// The library is folded to covers.
     pub compact: bool,
     /// Auto-hide the left library sidebar and reveal it as an overlay when hovering the left edge.
@@ -777,7 +1086,9 @@ pub struct Extras {
     pub zoom_percent: Option<u16>,
     pub graphics: Graphics,
     pub eco: bool,
-    pub fps_limit: FpsLimit,
+    // An explicit choice survives preset changes. Missing means follow the preset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fps_limit: Option<FpsLimit>,
     pub close_behavior: CloseBehavior,
     /// One-time migration so existing installs switch from the legacy tray default to Quit.
     #[serde(default)]
@@ -862,8 +1173,19 @@ pub struct Extras {
     pub eq_saved: Vec<(String, equalizer::Curve)>,
     pub eq_devices: HashMap<String, equalizer::Profile>,
     pub eq_name: Option<String>,
+    /// Real-time pitch shift in semitones (-12.0..=+12.0).
+    #[serde(default)]
+    pub pitch_semitones: f32,
+    /// Show Minor (A) Camelot keys instead of Major (B) on the pitch piano UI.
+    #[serde(default)]
+    pub pitch_minor: bool,
+    /// When true, reset pitch shift back to 0 when the playing song changes.
+    #[serde(default)]
+    pub pitch_current_only: bool,
     #[serde(default)]
     pub playlist_sort: HashMap<String, PlaylistSortSetting>,
+    #[serde(default)]
+    pub playlist_recs_closed: bool,
     /// Episode order picked per podcast. Missing means oldest first.
     #[serde(default)]
     pub show_sort: HashMap<String, EpisodeSort>,
@@ -986,6 +1308,120 @@ impl StripInertia {
         self.velocity != 0.0
     }
 }
+pub const PLAYLIST_RECS_SHOWN: usize = 10;
+
+/// Per-playlist recommended songs fetched lazily for the bottom of owned playlists.
+#[derive(Clone, Default)]
+pub struct PlaylistRecs {
+    pub shown: Vec<Track>,
+    pub pool: std::collections::VecDeque<Track>,
+    pub seen: HashSet<String>,
+    pub loading: bool,
+    pub failed: bool,
+    pub seed_offset: usize,
+    pub seq: u64,
+}
+
+impl PlaylistRecs {
+    fn fill(&mut self, existing: &HashSet<&str>, blocked: impl Fn(&Track) -> bool) {
+        while self.shown.len() < PLAYLIST_RECS_SHOWN {
+            let Some(t) = self.pool.pop_front() else { break };
+            if t.is_playable() && !existing.contains(t.uri.as_str()) && !blocked(&t) {
+                self.shown.push(t);
+            }
+        }
+    }
+
+    pub fn pool_has_candidates(
+        &self,
+        existing: &HashSet<&str>,
+        blocked: impl Fn(&Track) -> bool,
+    ) -> bool {
+        self.pool
+            .iter()
+            .any(|t| t.is_playable() && !existing.contains(t.uri.as_str()) && !blocked(t))
+    }
+
+    pub fn ingest(
+        &mut self,
+        incoming: Vec<Track>,
+        existing: &HashSet<&str>,
+        blocked: impl Fn(&Track) -> bool,
+    ) {
+        if self.seen.len() > 200 {
+            self.seen.clear();
+        }
+        let eligible: Vec<Track> = incoming
+            .into_iter()
+            .filter(|t| !t.uri.is_empty() && t.is_playable() && !existing.contains(t.uri.as_str()) && !blocked(t))
+            .collect();
+        for t in &eligible {
+            if self.seen.contains(&t.uri)
+                || self.shown.iter().any(|s| s.uri == t.uri)
+                || self.pool.iter().any(|p| p.uri == t.uri)
+            {
+                continue;
+            }
+            self.pool.push_back(t.clone());
+        }
+        self.fill(existing, &blocked);
+        if self.shown.is_empty() && !self.seen.is_empty() && !eligible.is_empty() {
+            self.seen.clear();
+            for t in eligible {
+                if self.shown.iter().any(|s| s.uri == t.uri)
+                    || self.pool.iter().any(|p| p.uri == t.uri)
+                {
+                    continue;
+                }
+                self.pool.push_back(t);
+            }
+            self.fill(existing, &blocked);
+        }
+    }
+
+    pub fn take_added(
+        &mut self,
+        index: usize,
+        existing: &HashSet<&str>,
+        blocked: impl Fn(&Track) -> bool,
+    ) -> Option<Track> {
+        if index >= self.shown.len() {
+            return None;
+        }
+        let added = self.shown.remove(index);
+        self.seen.insert(added.uri.clone());
+        self.fill(existing, blocked);
+        Some(added)
+    }
+
+    /// Replaces the currently shown recommendations with fresh entries from the pool.
+    /// Returns `true` when at least 5 tracks were filled without needing a network fetch.
+    pub fn refresh_from_pool(
+        &mut self,
+        existing: &HashSet<&str>,
+        blocked: impl Fn(&Track) -> bool,
+    ) -> bool {
+        for prev in self.shown.drain(..) {
+            self.seen.insert(prev.uri);
+        }
+        self.fill(existing, blocked);
+        self.shown.len() >= 5
+    }
+
+    pub fn prune_existing(
+        &mut self,
+        existing: &HashSet<&str>,
+        blocked: impl Fn(&Track) -> bool,
+    ) {
+        let before = self.shown.len();
+        self.shown
+            .retain(|t| !existing.contains(t.uri.as_str()) && !blocked(t));
+        if self.shown.len() < before {
+            self.fill(existing, blocked);
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct View {
     pub last_tray: Option<(String, bool)>,
@@ -1062,6 +1498,7 @@ pub struct View {
     /// Where the resize edge of the right side panel was drawn, and how far it is dragged.
     pub inspector_edge: Rect,
     pub inspector_pull: f32,
+    pub col_resize_accum: f32,
     /// Whether the auto-hidden left sidebar is currently revealed by pointer hover.
     pub sidebar_hover_open: bool,
     /// Timestamp when the pointer left the revealed hover sidebar (for brief hide grace delay).
@@ -1104,6 +1541,7 @@ pub struct View {
     pub played_asked: Option<Instant>,
     /// The button the player menu grows from, also used by the expanded player.
     pub more: Rect,
+    pub pitch_anchor: Rect,
     pub settings_find: settings::Find,
     pub settings_tab: settings::SettingsTab,
     pub all_themes: bool,
@@ -1114,8 +1552,16 @@ pub struct View {
     pub color_dirty: bool,
     /// The sizes that the theme set in the last frame.
     pub theme_shape: [Option<f32>; 4],
+    /// Active filter tab on the What's New (`Route::Releases`) feed (0=All, 1=Albums, 2=Singles & EPs).
+    pub releases_filter: usize,
+    /// Smoothed cover-derived accent color when `extra.dynamic_accent` is enabled.
+    pub dynamic_accent_color: Option<Color>,
     pub enlarged_art: Option<ArtworkPreview>,
     pub local_filter: String,
+    pub local_tab: LocalMusicTab,
+    pub local_focus: LocalMusicFocus,
+    pub local_folders_open: bool,
+    pub jam: JamUiState,
     pub pane: Pane,
     pub last_pane: Pane,
     pub expanded: bool,
@@ -1145,7 +1591,14 @@ pub struct View {
     pub reconnect: bool,
     /// Settings asked for it. `Kantify::update` has the window and the timings it needs.
     pub copy_debug_info: bool,
+    pub open_logs_folder: bool,
+    pub last_perf_log: f64,
+    pub last_snapshot_at: f64,
+    pub last_playback_gen: u64,
+    pub telemetry: crate::debug_info::Telemetry,
     pub cache_bytes: Option<u64>,
+    /// When the cache was last measured for Settings, in `Context::time`.
+    pub cache_at: f64,
     pub scanning: bool,
     pub rescan: bool,
     pub error_serial: u64,
@@ -1158,6 +1611,9 @@ pub struct View {
     pub pending_play: Option<Route>,
     pub pending_queue: Option<Route>,
     pub playlist_owner: Option<PlaylistOwnerFilter>,
+    pub library_downloaded: bool,
+    pub playlist_recs: HashMap<String, PlaylistRecs>,
+    pub playlist_recs_seq: u64,
     pub restore: Option<Route>,
     pub started: bool,
     pub outputs: Option<Vec<(String, String)>>,
@@ -1223,6 +1679,9 @@ pub struct View {
     pub export: Option<offline::ActiveExport>,
     pub export_queue: Vec<offline::ExportRequest>,
     pub download_queue: Vec<offline::QueuedDownload>,
+    /// Playlists whose automatic incremental download sync failed this session,
+    /// avoiding repeated retries until the user edits or manually triggers sync.
+    pub download_sync_failed: HashSet<String>,
     pub export_seq: u64,
     pub pending_download_pick: Option<offline::ExportPick>,
     /// Track selection mode in the song table.
@@ -1238,6 +1697,12 @@ pub struct View {
     pub startup_deferred_done: bool,
     /// Cached sorted/filtered playlist row order keyed by `(tracks_ptr, tracks_len, sort, query)`.
     pub list_order: Option<(usize, usize, PlaylistSortSetting, String, std::rc::Rc<Vec<usize>>)>,
+    /// Whether Spotify is currently unreachable (automatic offline mode).
+    pub offline: bool,
+    /// Last online root library page, restored immediately when connectivity returns.
+    pub online_library: Option<Arc<Page>>,
+    /// Control channel for the background connectivity monitor.
+    pub net_ctl: Option<tokio::sync::watch::Sender<worker::NetSignal>>,
 }
 /// An endless list on the search page.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1637,9 +2102,16 @@ mod tests {
         );
     }
     #[test]
-    fn frame_rate_limit_defaults_to_adaptive() {
+    fn frame_rate_limit_follows_preset_unless_saved() {
         let extras: Extras = serde_json::from_str("{}").unwrap();
-        assert_eq!(extras.fps_limit, FpsLimit::Adaptive);
+        assert_eq!(extras.frame_limit(), FpsLimit::Fps60);
+        for limit in [FpsLimit::Adaptive, FpsLimit::Fps90, FpsLimit::Fps60] {
+            let saved = serde_json::json!({ "fps_limit": limit });
+            let mut prefs: Extras = serde_json::from_value(saved).unwrap();
+            assert_eq!(prefs.frame_limit(), limit);
+            prefs.graphics = Graphics::Maximum;
+            assert_eq!(prefs.frame_limit(), limit);
+        }
         assert_eq!(extras.close_behavior, CloseBehavior::Quit);
         assert!(!extras.close_behavior_v2);
         assert_eq!(extras.extensions_view, ExtensionsView::Grid);
@@ -1714,5 +2186,60 @@ mod tests {
         };
         assert_eq!(back.step(0.016, 1000.0), 0.0);
         assert!(!back.moving());
+    }
+
+    #[test]
+    fn playlist_recs_dedup_replenish_refresh_and_prune() {
+        let mk = |id: &str| Track {
+            uri: format!("spotify:track:{id}"),
+            title: id.into(),
+            playable: true,
+            ..Track::default()
+        };
+        let mut unplayable = mk("bad");
+        unplayable.playable = false;
+        let existing: HashSet<&str> = ["spotify:track:in_list"].into_iter().collect();
+        let blocked = |t: &Track| t.uri == "spotify:track:blocked";
+        let mut recs = PlaylistRecs::default();
+        let mut incoming = vec![mk("in_list"), unplayable, mk("blocked")];
+        for i in 0..16 {
+            incoming.push(mk(&format!("t{i}")));
+        }
+        incoming.push(mk("t0")); // dup
+        recs.ingest(incoming, &existing, blocked);
+        assert_eq!(recs.shown.len(), PLAYLIST_RECS_SHOWN);
+        assert_eq!(recs.pool.len(), 6);
+        assert_eq!(recs.shown[0].title, "t0");
+
+        let added = recs.take_added(0, &existing, blocked).unwrap();
+        assert_eq!(added.title, "t0");
+        assert_eq!(recs.shown.len(), PLAYLIST_RECS_SHOWN);
+        assert!(recs.seen.contains("spotify:track:t0"));
+        assert!(!recs.shown.iter().any(|t| t.title == "t0"));
+
+        let existing2: HashSet<&str> = ["spotify:track:in_list", "spotify:track:t2"].into_iter().collect();
+        recs.prune_existing(&existing2, blocked);
+        assert!(!recs.shown.iter().any(|t| t.title == "t2"));
+        assert_eq!(recs.shown.len(), PLAYLIST_RECS_SHOWN);
+
+        // Refreshing with only 4 left in the pool reports false so a network refill is triggered.
+        assert!(recs.pool_has_candidates(&existing2, blocked));
+        assert!(!recs.refresh_from_pool(&existing2, blocked));
+        assert_eq!(recs.shown.len(), 4);
+        assert!(!recs.pool_has_candidates(&existing2, blocked));
+
+        // Exhausting seen recycles eligible incoming tracks instead of staying permanently empty.
+        let mut recycle_recs = PlaylistRecs::default();
+        recycle_recs.ingest(vec![mk("a"), mk("b")], &HashSet::new(), blocked);
+        assert_eq!(recycle_recs.shown.len(), 2);
+        assert!(!recycle_recs.refresh_from_pool(&HashSet::new(), blocked));
+        assert!(recycle_recs.shown.is_empty());
+        recycle_recs.ingest(vec![mk("a"), mk("b")], &HashSet::new(), blocked);
+        assert_eq!(recycle_recs.shown.len(), 2);
+
+        let def: Extras = serde_json::from_str("{}").unwrap();
+        assert!(!def.playlist_recs_closed);
+        let closed: Extras = serde_json::from_str(r#"{"playlist_recs_closed":true}"#).unwrap();
+        assert!(closed.playlist_recs_closed);
     }
 }

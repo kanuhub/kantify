@@ -332,6 +332,16 @@ impl Desk {
 
     pub fn background_settings(&mut self, ui: &mut Ui) {
         ui.space(6.);
+        if self.setting_switch(ui, tr("Dynamic accent from cover art"), self.extra.dynamic_accent) {
+            self.extra.dynamic_accent ^= true;
+            if !self.extra.dynamic_accent {
+                self.v.dynamic_accent_color = None;
+                css::set_dynamic_accent(None);
+            }
+            self.save();
+            ui.ctx.request_repaint();
+        }
+        settings::setting_hint(ui, tr("Match buttons, highlights, and progress bars to the playing album cover."));
         if !css::spotify() && self.extra.graphics != Graphics::Off && !self.has_background() {
             if self.setting_switch(ui, tr("Moving background"), self.extra.moving_background) {
                 self.extra.moving_background ^= true;
@@ -339,9 +349,50 @@ impl Desk {
             }
             settings::setting_hint(ui, tr("The colors of the playing song drift slowly while the window is in front. Uses more of the GPU."));
         }
+        if !css::spotify() && self.extra.graphics != Graphics::Off {
+            let custom_glass = self.extra.glass_blur.is_some() || self.extra.glass_opacity.is_some();
+            let mut blur = self.extra.glass_blur.unwrap_or(ui.ctx.theme.thick.blur).clamp(0., 64.);
+            let blur_rect = self.setting(ui, tr("Glass blur"));
+            let blur_r = ui.in_rect("glass-blur-slider", sub(blur_rect, 0., 2., (blur_rect.width() - 56.).max(80.), 32.), |ui| {
+                ui.add(Slider::new(&mut blur, 0.0..=64.0).width((blur_rect.width() - 56.).max(80.)).scale(0.59).step(1.0).tint(accent_color()))
+            });
+            right(ui, sub(blur_rect, blur_rect.width() - 52., 0., 52., 34.), &format!("{:.0} px", blur), 13., Weight::Medium, MUTED);
+            if blur_r.changed() {
+                self.extra.glass_blur = Some(blur.round());
+                if blur_r.held {
+                    self.v.color_dirty = true;
+                } else {
+                    self.save();
+                }
+            }
+            let mut opacity = (self.extra.glass_opacity.unwrap_or(ui.ctx.theme.glass_tint) * 100.).clamp(0., 100.);
+            let op_rect = self.setting(ui, tr("Glass opacity"));
+            let op_r = ui.in_rect("glass-opacity-slider", sub(op_rect, 0., 2., (op_rect.width() - 56.).max(80.), 32.), |ui| {
+                ui.add(Slider::new(&mut opacity, 0.0..=100.0).width((op_rect.width() - 56.).max(80.)).scale(0.59).step(1.0).tint(accent_color()))
+            });
+            right(ui, sub(op_rect, op_rect.width() - 52., 0., 52., 34.), &format!("{:.0}%", opacity), 13., Weight::Medium, MUTED);
+            if op_r.changed() {
+                self.extra.glass_opacity = Some((opacity.round() / 100.).clamp(0., 1.));
+                if op_r.held {
+                    self.v.color_dirty = true;
+                } else {
+                    self.save();
+                }
+            }
+            if custom_glass {
+                let reset_row = row(ui, 34.);
+                let rw = button_width(ui, tr("Reset glass"), 13., 28., 96.);
+                if pill(ui, "reset-glass-sliders", sub(reset_row, reset_row.width() - rw, 1., rw, 30.), tr("Reset glass"), None, false) {
+                    self.extra.glass_blur = None;
+                    self.extra.glass_opacity = None;
+                    self.save();
+                    ui.ctx.request_repaint();
+                }
+            }
+        }
         self.desktop_settings(ui);
 
-        // Custom background image (works in both Liquid Glass and Spotify themes).
+        // Custom background image (works in both Liquid Glass and Kantify layouts).
         ui.space(6.);
         let bg_head = row(ui, 28.);
         self.v.settings_find.mark(ui, bg_head, tr("Custom background"));
@@ -395,7 +446,7 @@ impl Desk {
                 self.jobs.pick_background();
             }
         }
-        settings::setting_hint(ui, tr("Use a custom wallpaper image in both Liquid Glass and Spotify themes."));
+        settings::setting_hint(ui, tr("Use a custom wallpaper image in both Liquid Glass and Kantify layouts."));
     }
 
     pub fn theme_base(&self) -> Base {

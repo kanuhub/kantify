@@ -2,6 +2,22 @@
 
 La versión más nueva va arriba. Su texto es la descripción del release.
 
+## v1.3.0
+
+Incluye las novedades de Mystify 0.9.2 a 0.9.9.
+
+### Novedades
+- Spotify Jam: escuchar en grupo desde el panel de dispositivos (crear uno requiere Premium).
+- Cambiador de tono, con un botón en la barra de reproducción.
+- Vista nueva de música local y estadísticas de escucha por semana.
+- Botón de novedades con los lanzamientos de los artistas que sigues.
+- Canciones recomendadas en tus playlists y columnas que se pueden mover y ensanchar.
+- Modo sin conexión automático y filtro "Descargado" en la biblioteca.
+
+### Cambios
+- Menos uso de la tarjeta gráfica y una descarga más pequeña.
+- Arreglos en Spotify Connect, la radio de una canción, las letras sincronizadas y la pantalla completa.
+
 ## v1.2.2
 
 ### Cambios

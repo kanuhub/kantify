@@ -6,6 +6,8 @@ impl Desk {
         match event {
             Event::Outputs(list) => self.v.outputs = Some(list),
             Event::Account(plan, market) => {
+                let free = plan.eq_ignore_ascii_case("free") || plan.eq_ignore_ascii_case("open");
+                mystify_core::spclient::set_account_free(free);
                 self.v.plan = plan;
                 self.v.market = market;
                 if self.dj_access != Some(true) && !cfg!(test) {
@@ -33,6 +35,26 @@ impl Desk {
                 self.v.history_loading = false;
                 self.v.history_at = ctx.time;
             }
+            Event::HistoryArt(requested, items) => {
+                let mut got_any = false;
+                let mut received = HashSet::with_capacity(items.len());
+                for (uri, art) in items {
+                    if !art.sources.is_empty() {
+                        received.insert(uri.clone());
+                        self.v.listening.art_requested.remove(&uri);
+                        self.v.listening.insert_art(uri, art);
+                        got_any = true;
+                    }
+                }
+                for uri in requested {
+                    if !received.contains(&uri) {
+                        self.v.listening.mark_art_retry(uri, ctx.time + 60., ctx.time);
+                    }
+                }
+                if got_any {
+                    ctx.request_repaint();
+                }
+            }
             Event::Changed(result) => self.finish_change(ctx, result),
             Event::Picked(Some(path)) => self.add_folder(path),
             Event::Picked(None) => (),
@@ -47,6 +69,35 @@ impl Desk {
                 self.v.artist_years.insert(uri, year);
             }
             Event::Radio(label, context, request, result) => self.radio_loaded(ctx, &label, &context, request, result),
+            Event::PlaylistRecommendations(uri, seq, result) => {
+                let blocked: HashSet<String> = self.extra.blocked_artists.iter().cloned().collect();
+                let existing: HashSet<String> = self
+                    .pages
+                    .get(&Route::item(&uri))
+                    .and_then(|p| match p.as_ref() {
+                        Page::List(l) => Some(l.tracks.iter().map(|t| t.uri.clone()).collect()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                let existing_refs: HashSet<&str> = existing.iter().map(String::as_str).collect();
+                if let Some(entry) = self.v.playlist_recs.get_mut(&uri) {
+                    if entry.seq == seq {
+                        entry.loading = false;
+                        match result {
+                            Ok(tracks) => {
+                                entry.ingest(tracks, &existing_refs, |t| {
+                                    t.artists.iter().any(|a| !a.uri.is_empty() && blocked.contains(&a.uri))
+                                });
+                                entry.failed = entry.shown.is_empty();
+                            }
+                            Err(()) => {
+                                entry.failed = entry.shown.is_empty();
+                            }
+                        }
+                        ctx.request_repaint();
+                    }
+                }
+            }
             Event::Discover(request, result) => self.discover_loaded(ctx, request, result),
             Event::LibraryFolder(folder, request, result) => self.folder_loaded(ctx, &folder, request, result),
             Event::Readings(uri, found) => {
@@ -71,9 +122,7 @@ impl Desk {
             Event::Speakers(found) => self.v.casting.speakers = found,
             Event::CastStarted(id, result) => self.cast_started(ctx, &id, result),
             Event::UpnpDevices(found) => self.v.casting.upnp.devices = found,
-            Event::UpnpUpdate(snap) => self.upnp_update(ctx, snap),
-            Event::UpnpError(id, msg) => self.upnp_error(ctx, &id, msg),
-            Event::UpnpStopped(id) => self.upnp_stopped(ctx, &id),
+            Event::UpnpStopped(id, error) => self.upnp_stopped(ctx, id, error),
             Event::PictureShared(result) => self.picture_shared(ctx, result),
             Event::DownloadProgress(uri, title, done, total) => self.download_progress(ctx, &uri, &title, done, total),
             Event::DownloadDone(uri, outcome) => self.download_done(ctx, &uri, outcome),
@@ -95,7 +144,73 @@ impl Desk {
                 }
                 ctx.request_repaint();
             }
+            Event::Connectivity(online) => self.set_connectivity(ctx, online),
+            Event::JamPush(update) => self.on_jam_push(ctx, update),
+            Event::JamCurrent(res) => self.on_jam_current(ctx, res),
+            Event::JamStarted(res) => self.on_jam_started(ctx, res),
+            Event::JamPreview(token, res) => self.on_jam_preview(ctx, token, res),
+            Event::JamJoined(res) => self.on_jam_joined(ctx, res),
+            Event::JamEnded(res) => self.on_jam_ended(ctx, res),
+            Event::JamLeft(res) => self.on_jam_left(ctx, res),
+            Event::JamKicked(member_id, res) => self.on_jam_kicked(ctx, member_id, res),
+            Event::JamQueueOnly(queue_only, res) => self.on_jam_queue_only(ctx, queue_only, res),
+            Event::JamInviteLink(link) => self.on_jam_invite_link(link),
         }
+    }
+
+    fn set_connectivity(&mut self, ctx: &mut Context, online: bool) {
+        let want_offline = !online;
+        if self.v.offline == want_offline {
+            return;
+        }
+        self.v.offline = want_offline;
+        crate::crash::record("net", if want_offline { "offline mode" } else { "back online" });
+        if want_offline {
+            let lib_route = Route::library();
+            if self.v.online_library.is_none() {
+                if let Some(page) = self.pages.get(&lib_route) {
+                    self.v.online_library = Some(page.clone());
+                }
+            }
+            self.pages.insert(
+                lib_route,
+                Arc::new(Page::Library(self.downloads.library())),
+            );
+            self.v.found = Default::default();
+            self.dj.cancel();
+            self.dj_close();
+            self.friends_loading = false;
+            self.friends_error = None;
+            self.loading.retain(|r, _| !matches!(r, Route::Lyrics(u) if !local_files::is_local_uri(u)));
+            ctx.toast(Some(Icon::WarningCircle), tr("Offline mode — showing downloads"));
+        } else {
+            let lib_route = Route::library();
+            if let Some(saved) = self.v.online_library.take() {
+                self.pages.insert(lib_route.clone(), saved);
+            }
+            self.v.found = Default::default();
+            self.errors.clear();
+            self.v.search_errors.clear();
+            let current = self.route.clone();
+            let mut to_reload = vec![
+                lib_route,
+                Route::home(),
+                Route::Profile,
+                Route::item(LIKED),
+            ];
+            if current.loads() && !to_reload.contains(&current) {
+                to_reload.push(current);
+            }
+            for route in to_reload {
+                self.reload(route);
+            }
+            if self.v.pane == Pane::Friends {
+                self.refresh_friends(true);
+            }
+            self.connect.refresh();
+            ctx.toast(Some(Icon::Check), tr("Back online"));
+        }
+        ctx.request_repaint();
     }
 
     fn search_more_loaded(
@@ -124,6 +239,7 @@ impl Desk {
                 }
             }
             Err(e) => {
+                crate::crash::record_error("search", format!("{group:?}: {e}"));
                 self.v.search_errors.insert(key, e);
             }
         }
@@ -180,6 +296,9 @@ impl Desk {
                 if r.uri() == LIKED {
                     self.remember_likes(l)
                 }
+                if !self.v.offline && self.is_downloaded(&l.uri) {
+                    self.sync_download_page(ctx, l, false);
+                }
             }
             Page::Profile(user) => {
                 self.art.preload_avatar(ctx, &self.jobs, &user.avatar, self.extra.artwork);
@@ -220,7 +339,7 @@ impl Desk {
         }
         let current = r == self.route;
         let shown = self.pages.contains_key(&r);
-        if shown && (current || !stale) {
+        if shown && (current || !stale) && !self.v.offline {
             ctx.toast(
                 Some(Icon::Warning),
                 tr("Couldn’t refresh. Showing the previous result."),
@@ -233,6 +352,9 @@ impl Desk {
         }
         // A page nobody asked for yet gets another try when it is opened.
         let unasked = foreseen && !current && self.v.pending_play.as_ref() != Some(&r);
+        if !unasked {
+            crate::crash::record_error("page", format!("{}: {error}", r.kind_label()));
+        }
         if !shown && !unasked {
             self.errors.insert(r, error);
         }
@@ -316,10 +438,21 @@ impl Desk {
                 || k.uri() == LIKED
         });
         self.pages.shrink_to_fit();
+        self.v.online_library = None;
     }
 
     fn remember_likes(&mut self, list: &PlaylistPage) {
-        self.likes = list.tracks.iter().map(|t| t.uri.clone()).collect();
+        let mut likes = HashSet::with_capacity(list.tracks.len());
+        for t in &list.tracks {
+            likes.insert(t.uri.clone());
+            if local_files::is_local_uri(&t.uri) {
+                likes.insert(local_files::spotify_playlist_uri(t));
+                if let Some(file) = local_files::file_for_uri(&t.uri) {
+                    likes.insert(file.uri);
+                }
+            }
+        }
+        self.likes = likes;
     }
 
     fn canvas_found(&mut self, ctx: &Context, uri: &str, token: u64, result: Result<Option<canvas::CanvasInfo>, ()>) {
@@ -349,6 +482,17 @@ impl Desk {
         if std::mem::take(&mut self.v.rescan) {
             self.scan()
         } else if ok {
+            self.art.clear_local_failures();
+            if let Some(liked) = self
+                .pages
+                .get(&Route::item(LIKED))
+                .and_then(|p| match p.as_ref() {
+                    Page::List(l) => Some(l.clone()),
+                    _ => None,
+                })
+            {
+                self.remember_likes(&liked);
+            }
             self.reload(Route::Files);
             ctx.toast(Some(Icon::Check), tr("Local files updated"))
         } else {
@@ -365,6 +509,27 @@ impl Desk {
         }
         match result {
             Ok(mut tracks) => {
+                if context.starts_with("spotify:track:")
+                    && tracks.first().is_none_or(|t| t.uri != context)
+                {
+                    let seed = self
+                        .audio
+                        .now_playing
+                        .as_ref()
+                        .filter(|t| t.uri == context)
+                        .cloned()
+                        .or_else(|| {
+                            self.pages.values().find_map(|p| {
+                                p.playback().and_then(|(_, _, list)| {
+                                    list.iter().find(|t| t.uri == context).cloned()
+                                })
+                            })
+                        });
+                    if let Some(seed) = seed {
+                        tracks.retain(|t| t.uri != context);
+                        tracks.insert(0, seed);
+                    }
+                }
                 tracks.retain(|t| !self.track_blocked(t));
                 if tracks.is_empty() {
                     ctx.toast(Some(Icon::Warning), tr("No playable tracks for this radio."));

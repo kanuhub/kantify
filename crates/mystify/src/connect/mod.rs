@@ -283,6 +283,7 @@ impl ClusterView {
 #[derive(Clone, Debug, Default)]
 pub struct ConnectState {
     pub local_id: String,
+    pub connection_id: String,
     pub enabled: bool,
     pub connected: bool,
     pub status: String,
@@ -1103,6 +1104,8 @@ impl Link {
         commands_rx: &mut tokio::sync::mpsc::UnboundedReceiver<Request>,
     ) -> Result<()> {
         let id = self.client.id.clone();
+        let conn_id = self.client.connection.clone();
+        view.send_modify(|s| s.connection_id = conn_id.clone());
         let cluster = self.put(&initial(&id, player.snapshot().volume)).await?;
         if cluster.device.get(&id).is_none_or(|d| d.is_offline) {
             return Err("Device registration failed");
@@ -1118,6 +1121,7 @@ impl Link {
             &id,
             Some(tr("Ready · Select Kantify in Spotify on your phone")),
         );
+        jobs.jam_refresh(Some(id.clone()), Some(conn_id));
         let (wire_tx, mut wire_rx) = tokio::sync::mpsc::unbounded_channel::<Request>();
         let worker = self.client.clone();
         let worker_view = view.clone();
@@ -1221,10 +1225,32 @@ impl Link {
                 Some("pong") => ping = None,
                 Some("ping") => self.send(json!({"type":"pong"})).await?,
                 Some("message") => {
-                    let Some(uri) = v["uri"]
-                        .as_str()
-                        .and_then(|u| u.strip_prefix("hm://connect-state/v1/"))
-                    else {
+                    let Some(raw_uri) = v["uri"].as_str() else {
+                        continue;
+                    };
+                    if mystify_core::jam::is_jam_dealer_uri(raw_uri) {
+                        let raw_payload = &v["payloads"][0];
+                        let bytes = if raw_payload.is_object() || raw_payload.is_array() {
+                            serde_json::to_vec(raw_payload).ok()
+                        } else if let Some(s) = raw_payload.as_str() {
+                            if s.trim_start().starts_with('{') {
+                                Some(s.as_bytes().to_vec())
+                            } else {
+                                payload(raw_payload)
+                            }
+                        } else {
+                            None
+                        };
+                        if let Some(bytes) = bytes {
+                            if let Some(update) =
+                                mystify_core::jam::parse_dealer_session_update(raw_uri, &bytes)
+                            {
+                                jobs.send(Event::JamPush(update));
+                            }
+                        }
+                        continue;
+                    }
+                    let Some(uri) = raw_uri.strip_prefix("hm://connect-state/v1/") else {
                         continue;
                     };
                     let Some(bytes) = payload(&v["payloads"][0]) else {
@@ -1469,6 +1495,7 @@ mod tests {
             tracks: Default::default(),
             show_sort: Default::default(),
             cache: AudioCache::default_dir(),
+            net_online: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         };
         let (tx, mut status) = watch::channel(ConnectState::default());
         let (_cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();

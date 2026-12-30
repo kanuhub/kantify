@@ -362,6 +362,7 @@ pub struct LyricsPanel {
     pub local:bool,
     pub loading:bool,
     pub can_load:bool,
+    pub offline:bool,
     pub page:Option<Arc<Page>>,
     pub scale:f32,
     /// How much earlier the lines come, in milliseconds.
@@ -432,7 +433,7 @@ impl MiniLyricsCache{
         }
         if self.worker.is_some(){ctx.request_repaint_after(Duration::from_millis(80));}
         LyricsPanel{open:true,local:true,loading:self.requested&&self.path.is_some()&&!self.ready,
-            can_load:self.path.is_some()&&(!self.requested||self.ready&&self.page.is_none()),page:self.page.clone(),offset:0,scale:0.}
+            can_load:self.path.is_some()&&(!self.requested||self.ready&&self.page.is_none()),offline:false,page:self.page.clone(),offset:0,scale:0.}
     }
 }
 type ArtPixels = (u32, u32, Vec<u8>);
@@ -575,18 +576,21 @@ fn mini_lyrics_panel(ui:&mut Ui,a:Rect,snapshot:&Snapshot)->bool{
     let page=snapshot.lyrics.page.as_ref();
     let Some(Page::Lyrics(l))=page.map(Arc::as_ref).filter(|p|matches!(p,Page::Lyrics(x)if !x.lines.is_empty())) else{
         return ui.in_rect("mini-lyrics-empty",b,|ui|{
-            let title=if snapshot.lyrics.loading{
+            let title=if snapshot.lyrics.offline{
+                tr("Offline")
+            }else if snapshot.lyrics.loading{
                 if snapshot.lyrics.local{tr("Loading local lyrics…")}else{tr("Loading lyrics…")}
             }else{tr("Lyrics unavailable")};
             let r=row(ui,24.);
             text(ui,r,title,14.,Weight::Semibold,WHITE);
-            let explanation=if snapshot.lyrics.local{tr("Lyrics are detected automatically from .lrc, .txt, or OpenLyrics .xml files beside the audio file.")}
+            let explanation=if snapshot.lyrics.offline{tr("Lyrics require an internet connection.")}
+                else if snapshot.lyrics.local{tr("Lyrics are detected automatically from .lrc, .txt, or OpenLyrics .xml files beside the audio file.")}
                 else if snapshot.lyrics.loading{""}
                 else if snapshot.lyrics.can_load{tr("Couldn't load lyrics. Check your connection and try again.")}
                 else{tr("No lyrics found for this track.")};
             if !explanation.is_empty(){para(ui,explanation);}
             label_node(ui,"mini-lyrics-empty-label",r,title);
-            if snapshot.lyrics.can_load&&!snapshot.lyrics.loading {
+            if snapshot.lyrics.can_load&&!snapshot.lyrics.loading&&!snapshot.lyrics.offline {
                 let row=row(ui,34.);
                 let (key,label,icon)=if snapshot.lyrics.local{
                     ("mini-load-local-lyrics",tr("Retry"),Icon::Repeat)
@@ -638,6 +642,14 @@ fn mini_lyrics_panel(ui:&mut Ui,a:Rect,snapshot:&Snapshot)->bool{
             }
             ui.space(tail);
         });
+        if synced && snapshot.playing {
+            let next = lines
+                .get(lines.partition_point(|line| line.start_ms <= now_ms))
+                .map(|line| line.start_ms.saturating_sub(now_ms).max(1));
+            if let Some(ms) = next {
+                ui.ctx.request_repaint_after(Duration::from_millis(ms.max(33)));
+            }
+        }
         if synced&&ui.ctx.time>=resume&&(last!=Some(n)||resume>0.){
             let y=(lead+heights[..n].iter().sum::<f32>()+(heights[n]-b.height())*0.5).max(0.);
             if last.is_none(){set_scroll_offset(ui,"mini-lyric-lines",vec2(0.,y));ui.ctx.request_repaint();}
@@ -852,7 +864,9 @@ impl Desk {
                         let key=Route::Lyrics(t.uri.clone());
                         let mut panel=LyricsPanel{open:true,page:self.pages.get(&key).cloned(),..Default::default()};
                         if remote_lyrics_route(&t.uri).is_some() {
-                            if self.errors.contains_key(&key) {
+                            if self.v.offline && panel.page.is_none() {
+                                panel.offline=true;
+                            } else if self.errors.contains_key(&key) {
                                 panel.can_load=true;
                             } else {
                                 self.ensure(&key);

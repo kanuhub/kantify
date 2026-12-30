@@ -194,6 +194,18 @@ fn bicubic(uv: vec2f, lod: f32) -> vec3f {
     return mix(mix(d, c, g0.x), mix(b, a, g0.x), g0.y);
 }
 
+// Single-tap hardware trilinear backdrop lookup (used in reduced/low quality, blurred interiors,
+// and inside multi-sample rainbow dispersion loops where averaging already filters the texture).
+fn sample_bg_fast(p: vec2f, r: f32) -> vec3f {
+    let q = clamp(p, vec2f(0.5), G.size - 0.5);
+    let uv = q / G.tex_size;
+    if (r < 0.35) {
+        return textureSampleLevel(backdrop, samp, uv, 0.0).rgb;
+    }
+    let lod = clamp(log2(1.0 + r * 0.75), 0.0, 5.0);
+    return textureSampleLevel(backdrop, samp, uv, lod).rgb;
+}
+
 // Backdrop at pixel `p`, blurred with a radius of about `r` pixels.
 fn sample_bg(p: vec2f, r: f32) -> vec3f {
     let q = clamp(p, vec2f(0.5), G.size - 0.5);
@@ -202,33 +214,91 @@ fn sample_bg(p: vec2f, r: f32) -> vec3f {
         return textureSampleLevel(backdrop, samp, uv, 0.0).rgb;
     }
     let lod = clamp(log2(1.0 + r * 0.75), 0.0, 5.0);
-    if (G.quality > 1.5) {
+    // Hardware trilinear on Reduced (Medium / Auto step-down) and Low cuts 8-tap dual-mip bicubic to 1 tap.
+    if (G.quality > 0.5) {
         return textureSampleLevel(backdrop, samp, uv, lod).rgb;
     }
     let l0 = floor(lod);
+    if (l0 < 0.5) {
+        let first = textureSampleLevel(backdrop, samp, uv, 0.0).rgb;
+        if (lod < 0.02) {
+            return first;
+        }
+        return mix(first, bicubic(uv, 1.0), lod);
+    }
     let a = bicubic(uv, l0);
     if (lod - l0 < 0.02) {
         return a;
     }
-    var first = a;
-    if (l0 < 0.5) {
-        first = textureSampleLevel(backdrop, samp, uv, 0.0).rgb;
-    }
-    return mix(first, bicubic(uv, min(l0 + 1.0, 5.0)), lod - l0);
+    return mix(a, bicubic(uv, min(l0 + 1.0, 5.0)), lod - l0);
 }
 
 // Cheaper version for very soft lookups: one level only.
 fn sample_wide(p: vec2f, r: f32) -> vec3f {
     let q = clamp(p, vec2f(0.5), G.size - 0.5);
     let lod = clamp(round(log2(1.0 + r * 0.75)), 0.0, 5.0);
-    if (G.quality > 1.5) {
+    if (G.quality > 0.5) {
         return textureSampleLevel(backdrop, samp, q / G.tex_size, lod).rgb;
     }
     return bicubic(q / G.tex_size, lod);
 }
 
+// How opaque the backdrop is at pixel `p`, blurred like `sample_bg`. Only a
+// see-through window (SCENE_ALPHA) has a backdrop that is not opaque
+// everywhere; elsewhere its alpha is not even kept.
+fn sample_bg_a(p: vec2f, r: f32) -> f32 {
+    let q = clamp(p, vec2f(0.5), G.size - 0.5);
+    var lod = 0.0;
+    if (r >= 0.35) {
+        lod = clamp(log2(1.0 + r * 0.75), 0.0, 5.0);
+    }
+    return textureSampleLevel(backdrop, samp, q / G.tex_size, lod).a;
+}
+
 fn vibrance(c: vec3f, s: f32) -> vec3f {
     return max(mix(vec3f(luma(c)), c, s), vec3f(0.0));
+}
+
+// Opacity of the shadow at `p`, which is `d` from the outline.
+fn shadow_alpha(g: Glass, p: vec2f, d: f32) -> f32 {
+    let ds = field_d(g.shape_start, g.shape_count, g.fuse, p - vec2f(0.0, g.shadow_y));
+    let soft = 1.0 / (1.0 + exp(ds / (g.shadow_radius * 0.38)));
+    let contact = exp(-max(d, 0.0) / (1.2 * G.ppp)) * min(g.dark_edge, 0.3) * 0.30;
+    return clamp(g.shadow * soft + contact * g.opacity, 0.0, 1.0);
+}
+
+// In a see-through window glass has to take the place of what lies under it:
+// glass that lets the desktop through cannot be laid over the scene, as that
+// would add the sharp scene under it to the refracted one. So a draw of the
+// whole element first takes away as much of the scene as the glass and its
+// shadow cover, and the glass is then added to what is left.
+@vertex
+fn vs_full(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
+    let g = glasses[ii];
+    var o: VOut;
+    o.p = mix(max(g.bounds.xy, g.clip.xy), min(g.bounds.zw, g.clip.zw), quad_corner(vi));
+    o.pos = to_ndc(o.p);
+    o.i = ii;
+    return o;
+}
+
+// The alpha that `fs` gives, without the glass's own look.
+@fragment
+fn fs_cut(in: VOut) -> @location(0) vec4f {
+    let g = glasses[in.i];
+    let p = in.p;
+    let d = field_d(g.shape_start, g.shape_count, g.fuse, p);
+    let cov = edge_aa(d);
+    var under = 0.0;
+    if (cov < 1.0 && g.shadow > 0.001) {
+        under = shadow_alpha(g, p, d);
+    }
+    var a = 0.0;
+    if (cov > 0.0) {
+        a = cov * smoothstep(0.0, 0.25, g.opacity);
+    }
+    let k = (a + under * (1.0 - a)) * mask_coverage(g.mask, p) * clip_coverage(g.clip, p);
+    return vec4f(0.0, 0.0, 0.0, k);
 }
 
 // The inside of large blurred glass is smooth, so it is shaded at half
@@ -248,18 +318,20 @@ fn vs_half(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
 
 @fragment
 fn fs_half(in: VOut) -> @location(0) vec4f {
-    return shade(glasses[in.i], in.p);
+    return shade(glasses[in.i], in.p, true);
 }
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4f {
     let g = glasses[in.i];
     let p = in.p;
-    return shade(g, p) * mask_coverage(g.mask, p) * clip_coverage(g.clip, p);
+    return shade(g, p, false) * mask_coverage(g.mask, p) * clip_coverage(g.clip, p);
 }
 
 // The glass at pixel `p`, premultiplied, before masks and clip.
-fn shade(g: Glass, p: vec2f) -> vec4f {
+// `half_interior` is true for the smooth, heavily blurred interior rendered at half resolution,
+// where single-tap hardware trilinear matches bicubic while cutting texture fetches by 8x.
+fn shade(g: Glass, p: vec2f, half_interior: bool) -> vec4f {
     let f = field(g.shape_start, g.shape_count, g.fuse, p);
     let d = f.d;
     let n = f.n;
@@ -268,12 +340,9 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
     // Shadow, under the glass and tinted by the light that passed through it.
     var under = vec4f(0.0);
     if (cov < 1.0 && g.shadow > 0.001) {
-        let ds = field_d(g.shape_start, g.shape_count, g.fuse, p - vec2f(0.0, g.shadow_y));
-        let soft = 1.0 / (1.0 + exp(ds / (g.shadow_radius * 0.38)));
-        let contact = exp(-max(d, 0.0) / (1.2 * G.ppp)) * min(g.dark_edge, 0.3) * 0.30;
-        let a = clamp(g.shadow * soft + contact * g.opacity, 0.0, 1.0);
+        let a = shadow_alpha(g, p, d);
         var rgb = vec3f(0.0);
-        if (g.shadow_tint > 0.0 && a > 0.004 && G.quality < 1.5) {
+        if (g.shadow_tint > 0.0 && a > 0.004 && G.quality < 0.5) {
             // Light that crossed the body: from the middle, widely spread.
             let q = p - n * (max(d, 0.0) + f.half * 0.95);
             let spread_px = max(f.half * 1.6, 10.0 * G.ppp);
@@ -311,12 +380,13 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
 
         var c: vec3f;
         let spread = abs(shift * dispersion) + abs(corner) * 4.0 * step(depth, max(g.pinch_width, g.inner_height));
-        if (blur < 3.0 && (spread > 0.35 || foot > 1.3) && G.quality < 1.5) {
+        if (!half_interior && blur < 3.0 && (spread > 0.35 || foot > 1.3) && G.quality < 0.5) {
             var sum = vec3f(0.0);
             var wsum = vec3f(0.0);
             let rr = max(select(blur, 0.0, blur < 1.2), min(foot * 0.09, 2.0));
-            // Wide rainbows need more steps to stay smooth.
-            let steps = select(8, 16, abs(corner) > 0.1);
+            // Wide rainbows need more steps to stay smooth; hardware trilinear inside the
+            // supersampling loop avoids 64-128 bicubic fetches per pixel.
+            let steps = select(6, 10, abs(corner) > 0.1);
             for (var i = 0; i < steps; i++) {
                 let t = (f32(i) + 0.5) / f32(steps);
                 // Wavelength and sub pixel depth run through different orders.
@@ -324,13 +394,15 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
                 let w = max(vec3f(1.0) - abs(vec3f(t) - vec3f(0.0, 0.5, 1.0)) * 1.9, vec3f(0.0));
                 let hue = 1.0 - 2.0 * t;
                 let k = lens(g, max(depth + sub, 0.0), side, corner * hue) * (1.0 + dispersion * hue) - sub;
-                sum += sample_bg(base + n * k, rr) * w;
+                sum += sample_bg_fast(base + n * k, rr) * w;
                 wsum += w;
             }
             c = sum / wsum;
         } else {
             blur = max(blur, min((foot - 1.0) * 0.4, 6.0));
-            if (spread > 0.35 && G.quality < 1.5) {
+            if (half_interior) {
+                c = sample_bg_fast(base + n * shift, blur);
+            } else if (spread > 0.35 && G.quality < 0.5) {
                 c.r = sample_bg(base + n * shift * (1.0 + dispersion), blur).r;
                 c.g = sample_bg(base + n * shift, blur).g;
                 c.b = sample_bg(base + n * shift * (1.0 - dispersion), blur).b;
@@ -339,12 +411,26 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
             }
         }
 
+        // In a see-through window the backdrop is premultiplied and lets part
+        // of the desktop through: `through` is that part. Every step below is
+        // `c * m + b` on the light seen through the glass, the desktop's
+        // included, so it keeps `through * m` of the desktop: mixing in a
+        // color by `k` keeps 1 - k, darkening by `k` too. Over an opaque
+        // backdrop `through` stays 0 and the glass is opaque, as before.
+        var through = 0.0;
+        if (SCENE_ALPHA) {
+            through = 1.0 - sample_bg_a(base + n * shift, blur);
+        }
+
         // Light from the wider surroundings spills onto the edge.
-        if (g.light_spill > 0.0 && G.quality < 1.5) {
+        if (g.light_spill > 0.0 && G.quality < 0.5) {
             let e = g.light_spill * (1.0 - 0.5 * g.tint.z) * exp(-depth / max(g.inner_height * 0.8, 1.0));
             if (e > 0.008) {
                 let q = p + n * (g.inner_height * 0.8 + 6.0 * G.ppp);
                 c = mix(c, vibrance(sample_wide(q, 14.0 * G.ppp), 1.5), e);
+                if (SCENE_ALPHA) {
+                    through = mix(through, 1.0 - sample_bg_a(q, 14.0 * G.ppp), e);
+                }
             }
         }
 
@@ -354,12 +440,14 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
         let lo = mix(0.0, g.face_lo, op);
         let hi = mix(1.0, g.face_hi, op);
         c = vec3f(lo) + c * (hi - lo);
+        through *= hi - lo;
 
         let ta = f.tint.a * op;
         if (ta > 0.0) {
             // Colored glass keeps its hue but follows the brightness behind it.
             let toned = f.tint.rgb * (0.86 + 0.26 * lum) + vec3f(0.05 * lum);
             c = mix(c, mix(f.tint.rgb, toned, g.tint.a), ta);
+            through *= 1.0 - ta;
         }
 
         // Directional light. The near side gets a soft shade, the far side the
@@ -368,6 +456,7 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
         let e = 1.0 - smoothstep(0.0, body, depth);
         c = c * (1.0 - g.inner_shadow * e * e * near * op);
         c = mix(c, vec3f(1.0), g.inner_glow * e * e * far * op);
+        through *= (1.0 - g.inner_shadow * e * e * near * op) * (1.0 - g.inner_glow * e * e * far * op);
 
         // Dark line just inside the outline, then the specular rim on top. Both
         // are soft profiles of the signed distance, so they stay even around
@@ -380,6 +469,11 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
             let body_c = vibrance(sample_wide(q, max(f.half * 0.85, 6.0 * G.ppp)), 10.0);
             let k = g.dark_edge * edge * op * (1.0 - 0.92 * smoothstep(0.1, 0.8, far));
             c = mix(c, body_c * 0.5, k);
+            if (SCENE_ALPHA) {
+                // Half the light from the body, the desktop's part included.
+                let body_through = 1.0 - sample_bg_a(q, max(f.half * 0.85, 6.0 * G.ppp));
+                through = mix(through, body_through * 0.5, k);
+            }
         }
         // The end of the glass: a soft band where the surface curves away,
         // a shade darker on light glass and lighter on dark glass, so the
@@ -388,6 +482,7 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
         let band = 1.0 - smoothstep(0.0, band_w, depth);
         let toward = mix(vec3f(0.0), vec3f(1.0), g.tint.z);
         c = mix(c, toward, band * band * mix(0.05, 0.0, g.tint.z) * op);
+        through *= 1.0 - band * band * mix(0.05, 0.0, g.tint.z) * op;
 
         // The specular rim: a fine line that fades softly into the body.
         let rw = max(g.rim_width, 0.9);
@@ -400,8 +495,10 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
         let rim_rgb = mix(vec3f(1.0), min(vibrance(c, 1.4) * 1.5 + 0.15, vec3f(1.0)), 0.25);
         let rim_a = clamp(g.rim * (key * profile + dir * halo), 0.0, 1.0) * op;
         c = mix(c, rim_rgb, rim_a);
+        through *= 1.0 - rim_a;
 
         c = mix(c, vec3f(1.0), g.brightness * op);
+        through *= 1.0 - g.brightness * op;
 
         // Press light: spreads from the touch through the body and catches
         // the rim nearby.
@@ -409,11 +506,20 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
             let q = (p - g.glow_pos) / max(g.glow_radius, 1.0);
             let w = g.glow * exp(-dot(q, q) * 1.6);
             c = mix(c, vec3f(1.0), clamp(w * mix(0.42, 0.30, g.tint.z) + w * profile * 0.6, 0.0, 1.0) * op);
+            through *= 1.0 - clamp(w * mix(0.42, 0.30, g.tint.z) + w * profile * 0.6, 0.0, 1.0) * op;
         }
 
         let fade = smoothstep(0.0, 0.25, op);
         let a = cov * fade;
-        out = vec4f(clamp(c, vec3f(0.0), vec3f(1.0)) * a, a) + under * (1.0 - a);
+        // Opaque glass, as everywhere but in a see-through window.
+        var alpha = a;
+        if (SCENE_ALPHA) {
+            let kept = clamp(through, 0.0, 1.0);
+            alpha = (1.0 - kept) * a;
+            // Premultiplied: no brighter than it is opaque.
+            c = min(c, vec3f(1.0 - kept));
+        }
+        out = vec4f(clamp(c, vec3f(0.0), vec3f(1.0)) * a, alpha) + under * (1.0 - a);
     }
 
     return out;

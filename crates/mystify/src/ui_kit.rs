@@ -612,6 +612,30 @@ pub fn hit(ui: &mut Ui, key: impl Hash, a: Rect, label: &str) -> (Response, f32)
 }
 /// [`hit`] that says more about itself than its name.
 pub fn hit_with(ui: &mut Ui, key: impl Hash, a: Rect, describe: impl FnOnce(&mut rust_glass::accessibility::Node)) -> (Response, f32) {
+    let r = button_response(ui, key, a, describe);
+    let t = ui.ctx.animate_bool(r.id.with("hover"), r.hovered, Tuning::SNAP);
+    (r, t)
+}
+
+impl Extras {
+    pub fn row_hover(&self, ctx: &mut Context, id: Id, inside: bool) -> f32 {
+        if self.lighter_animations() {
+            f32::from(inside)
+        } else {
+            ctx.animate_bool(id.with("inside"), inside, Tuning::SNAP)
+        }
+    }
+}
+
+/// Rows and cards paint their own hover, including when a child has the pointer.
+/// Avoid scheduling an unused hover animation on every row the pointer crosses.
+pub fn row_hit(ui: &mut Ui, key: impl Hash, a: Rect, label: &str) -> Response {
+    button_response(ui, key, a, |n| {
+        n.label(label);
+    })
+}
+
+fn button_response(ui: &mut Ui, key: impl Hash, a: Rect, describe: impl FnOnce(&mut rust_glass::accessibility::Node)) -> Response {
     let id = ui.make_id(key);
     let r = ui.interact(id, a, Sense::Click);
     if r.hovered {
@@ -621,11 +645,8 @@ pub fn hit_with(ui: &mut Ui, key: impl Hash, a: Rect, describe: impl FnOnce(&mut
     if let Some(n) = ui.access(id, rust_glass::accessibility::Role::Button, a) {
         describe(n);
     }
-    let t = ui
-        .ctx
-        .animate_bool(id.with("hover"), r.hovered, Tuning::SNAP);
     ui.focus_ring(id, a, 12.);
-    (r, t)
+    r
 }
 pub fn press(ui: &mut Ui, r: &Response) -> f32 {
     ui.ctx
@@ -1049,7 +1070,7 @@ pub fn spinner(ui: &mut Ui, mid: Vec2, alpha: f32) {
             tone(alpha * (1. - ((tick + 12 - i) % 12) as f32 * 0.073)),
         )
     }
-    ui.ctx.request_repaint_after(Duration::from_millis(75));
+    ui.ctx.request_repaint_after(Duration::from_millis(if ui.ctx.input.focused { 75 } else { 300 }));
 }
 pub fn sized_spinner(ui: &mut Ui, mid: Vec2, alpha: f32, radius: f32) {
     let tick = (ui.ctx.time * 12.) as usize;
@@ -1064,7 +1085,7 @@ pub fn sized_spinner(ui: &mut Ui, mid: Vec2, alpha: f32, radius: f32) {
             tone(alpha * (1. - ((tick + 12 - i) % 12) as f32 * 0.073)),
         )
     }
-    ui.ctx.request_repaint_after(Duration::from_millis(75));
+    ui.ctx.request_repaint_after(Duration::from_millis(if ui.ctx.input.focused { 75 } else { 300 }));
 }
 /// Luma that all but the brightest twentieth of an RGBA picture stays below.
 fn brightest(rgba: &[u8]) -> f32 {
@@ -1215,8 +1236,13 @@ impl Art {
             && self.pending.len() < MAX_PENDING_ART + usize::from(avatar)
             && !self.images.contains_key(url)
             && !self.pending.contains(url)
-            && self.failed.get(url).is_none_or(|(t, _)| now - t > 60.)
+            && self.failed.get(url).is_none_or(|(t, gone)| !gone && now - t > 60.)
             && self.pending.insert(url.to_owned())
+    }
+
+    pub fn clear_local_failures(&mut self) {
+        self.failed
+            .retain(|u, _| !u.starts_with(mystify_core::local_files::LOCAL_ART_PREFIX));
     }
 
     pub fn preload_avatar(&mut self, ctx: &Context, jobs: &Jobs, art: &ImageSet, quality: ArtworkQuality) {
@@ -1323,7 +1349,7 @@ impl Art {
                 break;
             };
             let e = self.images.remove(&key).unwrap();
-            self.bytes -= e.bytes;
+            self.bytes = self.bytes.saturating_sub(e.bytes);
             ctx.remove_image(e.id);
             if let Some(blur) = e.blur {
                 ctx.remove_image(blur);
@@ -2019,6 +2045,7 @@ mod tests {
             tracks: Default::default(),
             show_sort: Default::default(),
             cache: AudioCache::default_dir(),
+            net_online: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         };
         let (mut ctx, mut art, set) = (Context::new(), Art::default(), album());
         let (small, large, best) = (set.pick(300).unwrap(), set.pick(640).unwrap(), set.best_url().unwrap());
@@ -2068,7 +2095,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_cover_is_loaded_in_full_once_it_is_shown_large() {
-        let jobs = Jobs { api: ApiClient::new(""), user: String::new(), tx: mpsc::channel().0, woken: Default::default(), limit: Arc::new(tokio::sync::Semaphore::new(0)), tracks: Default::default(), show_sort: Default::default(), cache: AudioCache::default_dir() };
+        let jobs = Jobs { api: ApiClient::new(""), user: String::new(), tx: mpsc::channel().0, woken: Default::default(), limit: Arc::new(tokio::sync::Semaphore::new(0)), tracks: Default::default(), show_sort: Default::default(), cache: AudioCache::default_dir(), net_online: Arc::new(std::sync::atomic::AtomicBool::new(true)) };
         let (mut ctx, mut art, set) = (Context::new(), Art::default(), listed(&[("b273", Some(640))]));
         let url = set.pick(640).unwrap();
         let (quality, side) = (ArtworkQuality::Default, COVER_PX as f32);

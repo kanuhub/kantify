@@ -108,13 +108,71 @@ pub fn native_frame(w: &Window, enabled: bool) {
                         (&corner as *const i32).cast(),
                         std::mem::size_of::<i32>() as u32,
                     );
+                    let border: u32 = 0xFFFF_FFFF; // DWMWA_COLOR_DEFAULT
+                    let _ = DwmSetWindowAttribute(
+                        hwnd.0 as isize,
+                        34, // DWMWA_BORDER_COLOR
+                        (&border as *const u32).cast(),
+                        std::mem::size_of::<u32>() as u32,
+                    );
                 } else {
                     let _ = RemoveWindowSubclass(hwnd, Some(test_frame), 1);
+                    // True edge-to-edge fullscreen: disable Windows 11 rounded corners and 1px DWM border.
+                    let corner: i32 = 1; // DWMWCP_DONOTROUND
+                    let _ = DwmSetWindowAttribute(
+                        hwnd.0 as isize,
+                        33, // DWMWA_WINDOW_CORNER_PREFERENCE
+                        (&corner as *const i32).cast(),
+                        std::mem::size_of::<i32>() as u32,
+                    );
+                    let border: u32 = 0xFFFF_FFFE; // DWMWA_COLOR_NONE
+                    let _ = DwmSetWindowAttribute(
+                        hwnd.0 as isize,
+                        34, // DWMWA_BORDER_COLOR
+                        (&border as *const u32).cast(),
+                        std::mem::size_of::<u32>() as u32,
+                    );
                 }
             }
         }
     }
 }
+
+/// Ensures borderless fullscreen spans the full monitor rect edge-to-edge on Windows
+/// without leaving thin DWM borders or work-area gaps after transitioning from maximized state.
+#[cfg(windows)]
+pub fn snap_fullscreen(w: &Window) {
+    if let Ok(handle) = w.window_handle() {
+        if let RawWindowHandle::Win32(raw) = handle.as_raw() {
+            let hwnd = HWND(raw.hwnd.get() as _);
+            unsafe {
+                let mut r = RECT::default();
+                if GetWindowRect(hwnd, &mut r).is_ok() {
+                    let mon = MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST);
+                    let mut mi = MONITORINFO {
+                        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                        ..Default::default()
+                    };
+                    if GetMonitorInfoW(mon, &mut mi).as_bool() {
+                        let m = mi.rcMonitor;
+                        let _ = SetWindowPos(
+                            hwnd,
+                            None,
+                            m.left,
+                            m.top,
+                            m.right - m.left,
+                            m.bottom - m.top,
+                            SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn snap_fullscreen(_w: &Window) {}
 
 /// The page reaches under a clear title bar, which the traffic lights share with an empty toolbar.
 /// Full screen goes without the toolbar: there it would lie over the page.

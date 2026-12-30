@@ -7,6 +7,7 @@ mod upnp_cast;
 mod chrome;
 mod connect;
 mod cover_cache;
+mod crash;
 mod credits;
 mod css;
 mod collection_tools;
@@ -45,6 +46,7 @@ use rust_glass::winit::{
 #[cfg(any(not(windows), test))]
 mod canvas_codec;
 mod changes;
+mod jam;
 mod library;
 mod menus;
 mod native;
@@ -744,6 +746,7 @@ impl App for Kantify {
     }
     fn entered_idle(&mut self, ctx: &mut Context) {
         if let Some(d) = self.desk.as_mut() {
+            d.set_net_paused(true);
             d.art.trim_idle(ctx);
             d.movie.release_video(ctx);
             d.trim_idle_pages();
@@ -759,12 +762,13 @@ impl App for Kantify {
             let a = d.player.snapshot();
             d.poll_remote_ab_minimized(&a);
             d.local = a.clone();
+            d.sync_upnp_playback();
             d.mix_tick();
             if let Some(media) = &mut d.media {
                 d.v.media_error = media.sync(&a).is_err();
             }
             if d.v.connect_remote.is_empty() {
-                d.audio = a;
+                d.audio = d.apply_upnp_display(&a);
             }
             d.tick_listening();
             d.tick_output_profile();
@@ -781,7 +785,7 @@ impl App for Kantify {
             if d.extra.eco {
                 Some(Duration::from_micros(33333))
             } else {
-                d.extra.fps_limit.interval()
+                d.extra.frame_limit().interval()
             }
         })
     }
@@ -821,6 +825,7 @@ impl App for Kantify {
         // A covered window gets no frames, and the next song still needs its transition.
         if let Some(d) = self.desk.as_mut() {
             d.local = d.player.snapshot();
+            d.sync_upnp_playback();
             d.mix_tick();
             d.extensions_step(Some(ctx))
         }
@@ -830,6 +835,8 @@ impl App for Kantify {
             d.history_log.close();
             d.connect.close()
         }
+        crash::record("shutdown", "app closed cleanly");
+        crash::flush_session_log();
     }
 
     fn setup(&mut self, ctx: &mut Context) {
@@ -854,6 +861,8 @@ impl App for Kantify {
     }
     fn update(&mut self, ctx: &mut Context, info: &FrameInfo) {
         self.idle_trimmed = false;
+        // Opaque, unless the desktop shows through the glass in this frame.
+        ctx.clear_color.a = 1.;
         let poll_ms = if self.desk.is_none() && self.task.is_some() {
             25
         } else if self.task.is_some()
@@ -961,6 +970,7 @@ impl App for Kantify {
                     d.extra.local_recent.clear();
                     d.extra.hidden_recent.clear();
                     d.shutdown(ctx);
+                    mystify_core::spclient::reset_format_access();
                     page_cache::clear();
                     self.desk = None;
                     #[cfg(windows)]
@@ -1235,9 +1245,12 @@ fn larger_monitors_get_a_larger_interface() {
 }
 
 fn main() {
+    crash::install();
+    rust_glass::hide_unused_nvidia_vulkan();
     native::tune_allocator();
     let _ = i18n::init_for_launch();
     if let Err(error) = run_app() {
+        crash::record_error("startup", &error);
         report_startup_error(&error);
     }
 }

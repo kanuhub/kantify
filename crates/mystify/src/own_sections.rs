@@ -48,6 +48,9 @@ impl OwnSections {
     pub fn is_fresh(&self, uri: &str) -> bool {
         self.fresh.contains(uri)
     }
+    pub fn has_unseen(&self) -> bool {
+        self.unseen
+    }
     /// `seen` is `None` the first time, when everything would count as new.
     fn compare(&mut self, seen: Option<&[String]>, releases: &[Card]) {
         let Some(seen) = seen else {

@@ -10,6 +10,17 @@ pub enum SpotifyError {
     UnknownQuery(&'static str),
 }
 
+impl SpotifyError {
+    /// Whether this error indicates a transport/connectivity failure rather than
+    /// an application-level HTTP response from Spotify.
+    pub fn is_network(&self) -> bool {
+        matches!(
+            self,
+            SpotifyError::Http(e) if e.is_connect() || e.is_timeout() || e.is_request()
+        )
+    }
+}
+
 impl fmt::Display for SpotifyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

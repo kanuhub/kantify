@@ -533,6 +533,16 @@ impl Desk {
                 if this.fold(ui, "equalizer", tr("Equalizer"), if this.extra.eq_enabled { tr("On") } else { tr("Off") }) {
                     this.fold_body(ui, |this, ui| this.equalizer(ui));
                 }
+                let pitch_st = this.extra.pitch_semitones_sanitized();
+                let pitch_status = if pitch_st.abs() >= 0.05 {
+                    let s = format!("{pitch_st:+.1}").replace('-', "−");
+                    format!("{} st", s.trim_end_matches(".0"))
+                } else {
+                    tr("Off").into()
+                };
+                if this.fold(ui, "pitch-shifter", tr("Pitch & Key Shifter"), &pitch_status) {
+                    this.fold_body(ui, |this, ui| this.pitch_shifter(ui));
+                }
             },
         );
     }
@@ -645,7 +655,7 @@ impl Desk {
             ui,
             "appearance",
             tr("Appearance"),
-            tr("Layout, theme, zoom, and track list columns"),
+            tr("Layout, theme, colors, and zoom"),
             |this, ui| {
                 use skin::Choice;
                 let a = row(ui, skin::cards_height(ui.available_width(), Choice::ALL.len()));
@@ -697,30 +707,6 @@ impl Desk {
                 }
                 if this.extra.auto_hide_sidebar {
                     setting_hint(ui, tr("Hides the left sidebar until you move the pointer to the left edge of the window."));
-                }
-                let cols = this.extra.track_columns;
-                let visible = cols.visible_count();
-                let col_state = if visible == 4 { tr("All").to_string() } else { format!("{visible}/4") };
-                if this.fold(ui, "track-columns", tr("Track list columns"), &col_state) {
-                    this.fold_body(ui, |this, ui| {
-                        if this.setting_switch(ui, tr("Album"), !this.extra.track_columns.hide_album) {
-                            this.extra.track_columns.hide_album ^= true;
-                            this.save();
-                        }
-                        if this.setting_switch(ui, tr("Date added"), !this.extra.track_columns.hide_added) {
-                            this.extra.track_columns.hide_added ^= true;
-                            this.save();
-                        }
-                        if this.setting_switch(ui, tr("Plays"), !this.extra.track_columns.hide_plays) {
-                            this.extra.track_columns.hide_plays ^= true;
-                            this.save();
-                        }
-                        if this.setting_switch(ui, tr("Time"), !this.extra.track_columns.hide_time) {
-                            this.extra.track_columns.hide_time ^= true;
-                            this.save();
-                        }
-                        setting_hint(ui, tr("Title and artist are always shown. Optional columns hide automatically when the window is narrow."));
-                    });
                 }
                 if this.setting_switch(ui, tr("Canvas in Now Playing"), this.extra.canvas) {
                     this.extra.canvas ^= true;
@@ -800,7 +786,7 @@ impl Desk {
                     },
                 );
                 let b = this.setting(ui, tr("Frame rate limit"));
-                let mut limit = match this.extra.fps_limit {
+                let mut limit = match this.extra.frame_limit() {
                     FpsLimit::Fps60 => 0,
                     FpsLimit::Fps90 => 1,
                     FpsLimit::Adaptive => 2,
@@ -812,11 +798,11 @@ impl Desk {
                     })
                     .changed()
                 {
-                    this.extra.fps_limit = match limit {
+                    this.extra.fps_limit = Some(match limit {
                         0 => FpsLimit::Fps60,
                         1 => FpsLimit::Fps90,
                         _ => FpsLimit::Adaptive,
-                    };
+                    });
                     this.save();
                 }
                 setting_hint(ui, tr("Adaptive follows the display refresh rate."));
@@ -1052,6 +1038,13 @@ impl Desk {
                     }
                 }
                 ui.horizontal(|ui| {
+                    // The cache grows while music plays: measure it again now and then while
+                    // its size is shown.
+                    if ui.ctx.time - this.v.cache_at >= 10. {
+                        this.v.cache_at = ui.ctx.time;
+                        this.jobs.cache(false);
+                    }
+                    ui.ctx.request_repaint_after(Duration::from_secs(10));
                     let size = (this.v.cache_bytes.unwrap_or(0) / 1048576).to_string();
                     if action(
                         ui,
@@ -1127,7 +1120,12 @@ impl Desk {
                 if pill(ui, "copy-debug-info", sub(u, u.width() - debug_w, 2., debug_w, 38.), tr("Copy debug info"), Some(Icon::Copy), false) {
                     this.v.copy_debug_info = true
                 }
-                setting_hint(ui, tr("For bug reports: this build, your system and how playback does. No account, file or song names."));
+                ui.horizontal(|ui| {
+                    if action(ui, tr("Open logs folder"), Icon::Folder, false) {
+                        this.v.open_logs_folder = true;
+                    }
+                });
+                setting_hint(ui, tr("For bug reports: this build, your system, recent errors and any crash summary. No account, file or song names."));
                 setting_hint(ui, tr("PlayPlay resources by SpotiRip-Lossless, CC BY-NC-SA 4.0."));
                 ui.hyperlink(
                     tr("View PlayPlay license"),
@@ -1174,7 +1172,11 @@ impl Desk {
         if r.changed() {
             self.extra.crossfade_length = secs.round() as u8;
             self.extra.apply_sound(&self.player);
-            self.save()
+            if r.held {
+                self.v.color_dirty = true;
+            } else {
+                self.save();
+            }
         }
     }
 

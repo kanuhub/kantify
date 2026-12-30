@@ -420,7 +420,46 @@ impl Desk {
         self.theme_step(ctx);
         self.look.apply(ctx);
         self.extra.graphics.apply(ctx, self.extra.eco, self.extra.reduce);
+        let dyn_accent = if self.extra.dynamic_accent {
+            let target = self
+                .audio
+                .now_playing
+                .as_ref()
+                .and_then(|t| t.color.or_else(|| self.art.color(&t.art)))
+                .map(|hex| css::cover_accent_color(hex, css::light()));
+            match (self.v.dynamic_accent_color, target) {
+                (Some(cur), Some(goal)) if !ctx.theme.reduce_motion => {
+                    let next = cur.lerp(goal, (ctx.dt * 6.0).clamp(0.08, 1.0));
+                    if (next.r - goal.r).abs() + (next.g - goal.g).abs() + (next.b - goal.b).abs() > 0.01 {
+                        ctx.request_repaint();
+                        self.v.dynamic_accent_color = Some(next);
+                        Some(next)
+                    } else {
+                        self.v.dynamic_accent_color = Some(goal);
+                        Some(goal)
+                    }
+                }
+                (_, goal) => {
+                    self.v.dynamic_accent_color = goal;
+                    goal
+                }
+            }
+        } else {
+            self.v.dynamic_accent_color = None;
+            None
+        };
+        css::set_dynamic_accent(dyn_accent);
         css::apply_to_context(ctx, ACCENT);
+        if !css::spotify() {
+            if let Some(blur) = self.extra.glass_blur {
+                let thick = blur.clamp(0., 64.);
+                ctx.theme.thick.blur = thick;
+                ctx.theme.regular.blur = (thick * 0.75).max(0.);
+            }
+            if let Some(opacity) = self.extra.glass_opacity {
+                ctx.theme.glass_tint = opacity.clamp(0., 1.);
+            }
+        }
         let desktop = self.desktop_background(ctx, true);
         if css::spotify() {
             let all = ctx.screen;
@@ -646,7 +685,8 @@ impl Desk {
         self.recent_searches(ctx);
         self.library_menu(ctx);
         self.rail_menu(ctx);
-        self.more_menu(ctx, if expand > 0.5 { f32::MAX } else { bar_w })
+        self.more_menu(ctx, if expand > 0.5 { f32::MAX } else { bar_w });
+        self.pitch_popup(ctx)
     }
     /// Folds the library where the window has no room for it. `most` is what it may take while no
     /// side panel is open. Returns its edge, unless that is stuck, and the room there is for it.
@@ -1097,6 +1137,15 @@ impl Desk {
         self.v.search_at = None;
         self.v.search_history_open = false;
         let q = self.v.query.trim().to_owned();
+        if mystify_core::jam::parse_jam_link(&q, false).is_some() {
+            ui.ctx.set_focus(None);
+            self.v.query.clear();
+            self.v.pane = Pane::Connect;
+            self.v.jam.join_input = q;
+            self.v.jam.join_box_open = true;
+            self.preview_jam_link(ui.ctx);
+            return;
+        }
         if let Some(route) = Route::link(&q) {
             ui.ctx.set_focus(None);
             self.go(route)
@@ -1191,6 +1240,63 @@ impl Desk {
             self.close_playlist_find(ctx);
         }
     }
+}
+
+fn is_track_recent(item: &RecentItem) -> bool {
+    item.kind == EntityKind::Track || item.uri.starts_with("spotify:track:")
+}
+
+fn fallback_recent_track(item: &RecentItem) -> Track {
+    Track {
+        uri: item.uri.clone(),
+        title: item.title.clone(),
+        artist_names: item.subtitle.clone(),
+        art: item.art.clone(),
+        color: item.color,
+        playable: true,
+        ..Track::default()
+    }
+}
+
+fn recent_item_menu_with(item: &RecentItem, resolve: impl FnOnce() -> Track) -> Option<menus::Menu> {
+    if is_track_recent(item) {
+        Some(menus::Menu::track(resolve(), None))
+    } else if item.kind == EntityKind::Artist || item.uri.starts_with("spotify:artist:") {
+        Some(menus::Menu::artist(ArtistRef {
+            uri: item.uri.clone(),
+            name: item.title.clone(),
+        }))
+    } else if Route::link(&item.uri).is_some() {
+        Some(menus::Menu::Details(item.uri.clone(), item.title.clone(), false))
+    } else {
+        None
+    }
+}
+
+impl Desk {
+    pub(crate) fn recent_item_track(&self, item: &RecentItem) -> Track {
+        if let Some(t) = self.audio.now_playing.as_ref().filter(|t| t.uri == item.uri) {
+            return t.clone();
+        }
+        if let Ok(cache) = self.jobs.tracks.lock() {
+            if let Some(t) = cache.get(&item.uri) {
+                return t.clone();
+            }
+        }
+        for page in self.pages.values() {
+            if let Some((_, _, tracks)) = page.playback() {
+                if let Some(t) = tracks.iter().find(|t| t.uri == item.uri) {
+                    return t.clone();
+                }
+            }
+        }
+        fallback_recent_track(item)
+    }
+
+    fn recent_item_menu(&self, item: &RecentItem) -> Option<menus::Menu> {
+        recent_item_menu_with(item, || self.recent_item_track(item))
+    }
+
     /// What was opened from the search before, below its field while that is empty.
     pub fn recent_searches(&mut self, ctx: &mut Context) {
         const LINE: f32 = 52.;
@@ -1220,6 +1326,7 @@ impl Desk {
         let loading = self.v.history_loading;
         let (mut gone, mut clear) = (None, false);
         let mut opened: Option<(RecentItem, Rect)> = None;
+        let mut context_menu: Option<menus::Menu> = None;
         Panel::new("recent-searches", panel).presence(t).order(Order::Window).padding(12.).corner(self.look.radius).show(ctx, |ui| {
             ui.opacity *= t;
             ui.enabled = open;
@@ -1236,14 +1343,28 @@ impl Desk {
                         let item = &items[i];
                         let b = row(ui, LINE);
                         let title = item_title(&item.uri, &item.title);
-                        let (r, _) = hit(ui, ("recent", &item.uri), b, title);
+                        let r = row_hit(ui, ("recent", &item.uri), b, title);
                         let inside = ui.ctx.input.pointer.is_some_and(|p| b.contains(p) && ui.clip.contains(p));
-                        let h = ui.ctx.animate_bool(r.id.with("inside"), inside, Tuning::SNAP);
+                        let h = self.extra.row_hover(ui.ctx, r.id, inside);
                         ui.painter().fill(b, 12., tone(0.08 * h));
+                        let is_track = is_track_recent(item);
                         let person = item.uri.starts_with("spotify:user:");
                         let round = item.kind == EntityKind::Artist || person || item.uri.starts_with("spotify:author:");
                         let art = sub(b, 6., 6., 40., 40.);
                         self.cover(ui, art, &item.art, round, if person { Icon::User } else { Icon::Music });
+                        if is_track && h > 0.01 {
+                            let glyph = if self.audio.is_playing() && self.current(&item.uri) { Icon::Pause } else { Icon::Play };
+                            ui.painter().fill(art, 6., Color::black(0.45 * h));
+                            ui.painter().icon(art.center(), 18., glyph, WHITE.fade(h));
+                        }
+                        if b.intersects(&ui.clip) {
+                            if let Some(menu) = self.recent_item_menu(item) {
+                                self.v.right_targets.push((b, menu.clone()));
+                                if r.secondary_clicked {
+                                    context_menu = Some(menu);
+                                }
+                            }
+                        }
                         text(ui, sub(b, 58., 6., b.width() - 104., 22.), title, 14.5, Weight::Semibold, WHITE);
                         text(ui, sub(b, 58., 28., b.width() - 104., 18.), &i18n::subtitle(&item.subtitle), 12.5, Weight::Regular, MUTED);
                         let old = ui.opacity;
@@ -1267,16 +1388,30 @@ impl Desk {
         if clear {
             self.clear_history()
         }
-        if let Some((item, from)) = opened {
+        if let Some(menu) = context_menu {
+            self.v.search_history_open = false;
+            self.popup(ctx, menu);
+        } else if let Some((item, from)) = opened {
             ctx.set_focus(None);
-            match Route::link(&item.uri) {
-                Some(route) => {
-                    let round = item.kind == EntityKind::Artist;
-                    if !self.morph_open_overlay(route.clone(), item.art, round, Icon::Music, from) {
-                        self.go(route)
-                    }
+            self.v.search_history_open = false;
+            if is_track_recent(&item) {
+                if self.current(&item.uri) {
+                    self.toggle();
+                } else {
+                    let track = self.recent_item_track(&item);
+                    self.single(&track);
                 }
-                None => self.go(Route::Search(item.title)),
+                self.remember_history(item);
+            } else {
+                match Route::link(&item.uri) {
+                    Some(route) => {
+                        let round = item.kind == EntityKind::Artist;
+                        if !self.morph_open_overlay(route.clone(), item.art, round, Icon::Music, from) {
+                            self.go(route)
+                        }
+                    }
+                    None => self.go(Route::Search(item.title)),
+                }
             }
         }
     }
@@ -1362,5 +1497,49 @@ mod tests {
         // Open + context menu active while pointer moves away -> stays pinned open
         let (open, leave, _) = step_hover_sidebar(true, None, Some(vec2(500., 400.)), 40., 800., 300., false, true, 3.0);
         assert!(open && leave.is_none());
+    }
+
+    #[test]
+    fn recent_search_items_build_track_and_artist_menus() {
+        let track_item = RecentItem {
+            uri: "spotify:track:abc".into(),
+            kind: EntityKind::Track,
+            title: "Song".into(),
+            subtitle: "Artist".into(),
+            ..RecentItem::default()
+        };
+        assert!(is_track_recent(&track_item));
+        let fallback = fallback_recent_track(&track_item);
+        assert_eq!(fallback.uri, "spotify:track:abc");
+        assert_eq!(fallback.title, "Song");
+        assert_eq!(fallback.artist_names, "Artist");
+        assert!(fallback.playable);
+        assert!(matches!(
+            recent_item_menu_with(&track_item, || fallback.clone()),
+            Some(menus::Menu::Song(t, None)) if t.uri == "spotify:track:abc"
+        ));
+
+        let artist_item = RecentItem {
+            uri: "spotify:artist:xyz".into(),
+            kind: EntityKind::Artist,
+            title: "Band".into(),
+            ..RecentItem::default()
+        };
+        assert!(!is_track_recent(&artist_item));
+        assert!(matches!(
+            recent_item_menu_with(&artist_item, Track::default),
+            Some(menus::Menu::Artist { uri, name }) if uri == "spotify:artist:xyz" && name == "Band"
+        ));
+
+        let album_item = RecentItem {
+            uri: "spotify:album:123".into(),
+            kind: EntityKind::Album,
+            title: "Record".into(),
+            ..RecentItem::default()
+        };
+        assert!(matches!(
+            recent_item_menu_with(&album_item, Track::default),
+            Some(menus::Menu::Details(uri, name, false)) if uri == "spotify:album:123" && name == "Record"
+        ));
     }
 }

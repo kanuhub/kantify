@@ -295,7 +295,7 @@ mod tests {
         e.home_hidden_groups = vec!["for-fans-of".into(), "more-like".into()];
         assert_eq!(names(&e, &h), ["grid", "Recently played", "Made For Angel"]);
 
-        e.track_columns = TrackColumns { hide_album: false, hide_added: true, hide_plays: true, hide_time: false };
+        e.track_columns = TrackColumns { hide_album: false, hide_added: true, hide_plays: true, hide_time: false, ..Default::default() };
         let saved: Extras = serde_json::from_slice(&serde_json::to_vec(&e).unwrap()).unwrap();
         assert_eq!(names(&saved, &h), ["grid", "Recently played", "Made For Angel"]);
         assert_eq!(saved.track_columns, e.track_columns);
