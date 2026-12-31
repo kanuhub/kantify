@@ -5,6 +5,8 @@ use super::*;
 #[ignore = "needs MYSTIFY_FIXTURE and a GPU"]
 async fn home_has_sections_of_its_own() {
     let mut w = Walk::new(NORMAL).await;
+    // Recommendations would be the first shelf, and this is about the releases.
+    w.desk().extra.home_hidden = vec![("mystify:section:recommended".into(), "Recommendations".into())];
     for skin in [Skin::Glass, Skin::Spotify] {
         w.app.0.set_skin(&mut w.host.ctx, skin);
         w.go(Route::home()).await;

@@ -1036,6 +1036,10 @@ pub struct Extras {
     pub home_order: Vec<String>,
     pub home_hidden: Vec<(String, String)>,
     pub home_hidden_groups: Vec<String>,
+    /// Cards the listener does not want on the home page: URI and name.
+    pub home_hidden_cards: Vec<(String, String)>,
+    /// Artists whose songs and releases stay off the home page, by name.
+    pub home_hidden_artists: Vec<String>,
     /// The new releases that Home has shown already.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seen_releases: Option<Vec<String>>,
@@ -1554,6 +1558,8 @@ pub struct View {
     pub theme_shape: [Option<f32>; 4],
     /// Active filter tab on the What's New (`Route::Releases`) feed (0=All, 1=Albums, 2=Singles & EPs).
     pub releases_filter: usize,
+    /// "Show all" pages opened from the home page, which leave out what is hidden there.
+    pub home_cards: HashSet<Route>,
     /// Smoothed cover-derived accent color when `extra.dynamic_accent` is enabled.
     pub dynamic_accent_color: Option<Color>,
     pub enlarged_art: Option<ArtworkPreview>,

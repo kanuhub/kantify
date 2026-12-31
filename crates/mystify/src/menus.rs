@@ -321,6 +321,8 @@ enum Do {
     CopyProfile(String),
     /// An item of an extension: its run and its id.
     Extension(u64, u64),
+    HideFromHome(String, String),
+    HideArtistFromHome(String),
 }
 use Menu::*;
 

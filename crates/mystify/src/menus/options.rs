@@ -20,6 +20,23 @@ impl Desk {
             Library(i) => (&i.uri, ""),
             _ => return list,
         };
+        let name = match m {
+            Song(t, _) => &t.title,
+            Artist { name, .. } | Details(_, name, _) => name,
+            _ => "",
+        };
+        // First, so they are in sight even when a long menu has to scroll.
+        if let Some(card) = (!name.is_empty()).then(|| self.home_card(uri)).flatten() {
+            let mut hide = vec![Entry::new(Icon::Close, tr("Don't show on Home"), Do::HideFromHome(uri.clone(), name.to_owned()))];
+            for artist in home::card_artists(&card).into_iter().take(3) {
+                let label = tf("Hide {name}", &[("name", &artist)]);
+                hide.push(Entry::new(Icon::Minus, label, Do::HideArtistFromHome(artist)));
+            }
+            if let Some(first) = list.first_mut() {
+                first.divider = true;
+            }
+            list.splice(0..0, hide);
+        }
         let key = m.key();
         self.extensions.open_menu(key.clone(), vec![uri.clone()], context.to_owned());
         for (n, (run, id, name, icon, disabled)) in self.extensions.menu_items(&key).into_iter().enumerate() {

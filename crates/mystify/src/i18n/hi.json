@@ -1454,5 +1454,11 @@
  "queued": "कतार में",
  "skips": "स्किप",
  "{count} duplicate": "{count} डुप्लिकेट",
- "{song} · {playlist}": "{song} · {playlist}"
+ "{song} · {playlist}": "{song} · {playlist}",
+ "Don't show on Home": "होम पर न दिखाएँ",
+ "Hide {name}": "{name} को छिपाएँ",
+ "Hidden from Home": "होम से छिपाया गया",
+ "Show again": "फिर दिखाएँ",
+ "Recommendations": "सुझाव",
+ "Based on {song}": "{song} के आधार पर"
 }

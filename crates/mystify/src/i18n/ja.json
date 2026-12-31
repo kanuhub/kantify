@@ -1454,5 +1454,11 @@
  "queued": "キュー済み",
  "skips": "回スキップ",
  "{count} duplicate": "重複 {count}件",
- "{song} · {playlist}": "{song} · {playlist}"
+ "{song} · {playlist}": "{song} · {playlist}",
+ "Don't show on Home": "ホームに表示しない",
+ "Hide {name}": "{name}を非表示",
+ "Hidden from Home": "ホームで非表示",
+ "Show again": "再表示",
+ "Recommendations": "おすすめ",
+ "Based on {song}": "{song}に基づく"
 }

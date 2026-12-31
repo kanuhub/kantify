@@ -1454,5 +1454,11 @@
  "queued": "sırada",
  "skips": "atlama",
  "{count} duplicate": "{count} kopya",
- "{song} · {playlist}": "{song} · {playlist}"
+ "{song} · {playlist}": "{song} · {playlist}",
+ "Don't show on Home": "Ana sayfada gösterme",
+ "Hide {name}": "{name} öğesini gizle",
+ "Hidden from Home": "Ana sayfadan gizlendi",
+ "Show again": "Yeniden göster",
+ "Recommendations": "Öneriler",
+ "Based on {song}": "{song} şarkısına göre"
 }

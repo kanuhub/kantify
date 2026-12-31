@@ -1454,5 +1454,11 @@
  "queued": "已入队",
  "skips": "次跳过",
  "{count} duplicate": "{count} 首重复",
- "{song} · {playlist}": "{song} · {playlist}"
+ "{song} · {playlist}": "{song} · {playlist}",
+ "Don't show on Home": "不在主页显示",
+ "Hide {name}": "隐藏 {name}",
+ "Hidden from Home": "已从主页隐藏",
+ "Show again": "重新显示",
+ "Recommendations": "推荐",
+ "Based on {song}": "基于 {song}"
 }

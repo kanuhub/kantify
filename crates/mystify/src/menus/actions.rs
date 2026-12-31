@@ -107,6 +107,16 @@ impl Desk {
                     ctx.toast(Some(Self::shuffle_style_icon(mode)), tr("Style saved. Click Shuffle to turn it on."));
                 }
             }
+            Do::HideFromHome(uri, name) => {
+                self.extra.hide_from_home(uri, name);
+                self.save();
+                ctx.toast(Some(Icon::Check), tr("Hidden from Home"));
+            }
+            Do::HideArtistFromHome(name) => {
+                self.extra.hide_artist_from_home(name);
+                self.save();
+                ctx.toast(Some(Icon::Check), tr("Hidden from Home"));
+            }
             Do::Snooze(days) => {
                 if let Some(t) = song {
                     self.snooze_song(ctx, t, days);

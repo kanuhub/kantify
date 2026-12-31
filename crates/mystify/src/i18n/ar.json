@@ -1454,5 +1454,11 @@
  "queued": "في الانتظار",
  "skips": "تخطٍ",
  "{count} duplicate": "{count} مكرر",
- "{song} · {playlist}": "{song} · {playlist}"
+ "{song} · {playlist}": "{song} · {playlist}",
+ "Don't show on Home": "عدم الإظهار في الرئيسية",
+ "Hide {name}": "إخفاء {name}",
+ "Hidden from Home": "مخفي من الرئيسية",
+ "Show again": "إظهار مجددًا",
+ "Recommendations": "توصيات",
+ "Based on {song}": "استنادًا إلى {song}"
 }

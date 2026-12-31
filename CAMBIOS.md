@@ -2,6 +2,16 @@
 
 La versión más nueva va arriba. Su texto es la descripción del release.
 
+## v1.4.0
+
+### Novedades
+- Clic derecho en Inicio: "No mostrar en Inicio" y "Ocultar a (artista)". Se recupera en Ajustes → General → Página de inicio.
+- Categoría "Recomendaciones", basada en una canción que hayas escuchado, con botón para actualizar y "Ver todo".
+
+### Cambios
+- Ahora todas las secciones de Inicio se pueden subir y bajar, incluidas "Made for you" y "Jump back in".
+- "Artistas favoritos" es una sección más: aparece bajo el acceso rápido y se puede mover u ocultar.
+
 ## v1.3.0
 
 Incluye las novedades de Mystify 0.9.2 a 0.9.9.

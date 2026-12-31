@@ -69,6 +69,7 @@ impl Desk {
                 self.v.artist_years.insert(uri, year);
             }
             Event::Radio(label, context, request, result) => self.radio_loaded(ctx, &label, &context, request, result),
+            Event::HomeRecommendations(seq, result) => self.recommendations_loaded(ctx, seq, result),
             Event::PlaylistRecommendations(uri, seq, result) => {
                 let blocked: HashSet<String> = self.extra.blocked_artists.iter().cloned().collect();
                 let existing: HashSet<String> = self

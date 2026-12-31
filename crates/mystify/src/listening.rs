@@ -358,6 +358,18 @@ impl Listening {
         self.plays.iter().rev().take_while(|p| p.day >= day).filter(|p| !p.skipped).map(|p| p.uri.as_str()).collect()
     }
 
+    /// The songs heard lately, newest first and each once: URI and title.
+    pub(crate) fn recent_songs(&self, most: usize) -> Vec<(String, String)> {
+        let mut known = HashSet::new();
+        self.plays
+            .iter()
+            .rev()
+            .filter(|p| !p.skipped && p.uri.starts_with("spotify:track:") && !p.title.is_empty() && known.insert(p.uri.as_str()))
+            .take(most)
+            .map(|p| (p.uri.clone(), p.title.clone()))
+            .collect()
+    }
+
     fn recent(&self) -> Vec<String> {
         self.plays.iter().rev().take(500).map(|p| p.uri.clone()).collect()
     }

@@ -182,6 +182,7 @@ impl Desk {
         if self.favorite_artists().iter().any(|c| c.uri == uri) {
             self.shortcuts_mut().artists.retain(|c| c.uri != uri);
             ctx.toast(Some(Icon::Check), tr("Removed from favorite artists"));
+            self.place_own_sections();
         } else {
             let art = match self.pages.get(&Route::item(&uri)).map(AsRef::as_ref) {
                 Some(Page::Artist(a)) => Some(&a.art),

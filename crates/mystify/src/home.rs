@@ -21,6 +21,15 @@ fn arrange<'a>(sections: &'a [HomeSection], order: &[String]) -> Vec<(&'a HomeSe
     out.into_iter().map(|n| (&sections[n], n == 0)).collect()
 }
 
+/// `order` with `a` and `b` in each other's place.
+fn swapped(mut order: Vec<String>, a: &str, b: &str) -> Vec<String> {
+    let at = |k: &str| order.iter().position(|o| o == k);
+    if let (Some(a), Some(b)) = (at(a), at(b)) {
+        order.swap(a, b);
+    }
+    order
+}
+
 /// Broad recommendation categories so duplicate artist-specific shelves can be toggled together.
 #[derive(Debug, PartialEq, Eq)]
 pub struct HomeGroup {
@@ -66,7 +75,51 @@ pub fn section_group(title: &str) -> Option<&'static HomeGroup> {
     HOME_GROUPS.iter().find(|g| g.key == key)
 }
 
+/// The artists named on a card. Albums only say them in their subtitle, among the kind and date.
+pub fn card_artists(c: &Card) -> Vec<String> {
+    if let Some(t) = &c.track {
+        if !t.artists.is_empty() {
+            return t.artists.iter().map(|a| a.name.clone()).collect();
+        }
+    }
+    if c.uri.starts_with("spotify:artist:") {
+        return vec![c.title.clone()];
+    }
+    if !c.uri.starts_with("spotify:album:") && !c.uri.starts_with("spotify:track:") {
+        return Vec::new();
+    }
+    let dated = |p: &str| p.len() >= 4 && p.chars().take(4).all(|c| c.is_ascii_digit()) && (p.len() == 4 || p[4..].starts_with('-'));
+    c.subtitle
+        .split(" · ")
+        .map(str::trim)
+        .find(|p| !p.is_empty() && !dated(p) && !matches!(*p, "Album" | "Single" | "EP" | "Compilation"))
+        .map_or_else(Vec::new, |p| p.split(", ").map(str::to_owned).collect())
+}
+
 impl Extras {
+    pub fn home_shows(&self, c: &Card) -> bool {
+        !self.home_hidden_cards.iter().any(|(uri, _)| *uri == c.uri)
+            && (self.home_hidden_artists.is_empty()
+                || !card_artists(c).iter().any(|a| self.home_hidden_artists.iter().any(|h| h.eq_ignore_ascii_case(a))))
+    }
+    /// The cards of a shelf that are not hidden.
+    pub fn home_visible<'a>(&self, cards: &'a [Card]) -> std::borrow::Cow<'a, [Card]> {
+        if cards.iter().all(|c| self.home_shows(c)) {
+            cards.into()
+        } else {
+            cards.iter().filter(|c| self.home_shows(c)).cloned().collect::<Vec<_>>().into()
+        }
+    }
+    pub fn hide_from_home(&mut self, uri: String, name: String) {
+        if !self.home_hidden_cards.iter().any(|(u, _)| *u == uri) {
+            self.home_hidden_cards.push((uri, name));
+        }
+    }
+    pub fn hide_artist_from_home(&mut self, name: String) {
+        if !self.home_hidden_artists.iter().any(|h| h.eq_ignore_ascii_case(&name)) {
+            self.home_hidden_artists.push(name);
+        }
+    }
     /// The sections to show. `true` marks the grid of shortcuts.
     pub fn home_sections<'a>(&self, h: &'a HomeData) -> Vec<(&'a HomeSection, bool)> {
         let mut all = arrange(&h.sections, &self.home_order);
@@ -86,6 +139,23 @@ impl Extras {
 }
 
 impl Desk {
+    /// The card behind a menu, when the menu was opened on the home page or on one of its lists.
+    pub(crate) fn home_card(&self, uri: &str) -> Option<Card> {
+        let from_home = match &self.route {
+            Route::Home(_) | Route::Releases => true,
+            r => self.v.home_cards.contains(r),
+        };
+        if !from_home {
+            return None;
+        }
+        let found = |cards: &[Card]| cards.iter().find(|c| c.uri == uri).cloned();
+        match self.pages.get(&self.route).map(AsRef::as_ref)? {
+            Page::Home(h) => h.sections.iter().find_map(|s| found(&s.cards)),
+            Page::Cards(p) => found(&p.cards),
+            _ => None,
+        }
+    }
+
     pub fn home_settings(&mut self, ui: &mut Ui) {
         self.settings_card(
             ui,
@@ -99,7 +169,9 @@ impl Desk {
                         .home_hidden
                         .iter()
                         .filter(|(_, name)| section_group(name).is_none())
-                        .count();
+                        .count()
+                    + this.extra.home_hidden_cards.len()
+                    + this.extra.home_hidden_artists.len();
                 let state = if hidden_total == 0 {
                     tr("All shown").to_string()
                 } else {
@@ -173,7 +245,8 @@ impl Desk {
                     let mut rows: Vec<(String, String)> = Vec::new();
                     for (s, grid) in arrange(&h.sections, &this.extra.home_order) {
                         let name = title(s, grid);
-                        if section_group(name).is_some() {
+                        // Those of a hidden category are handled by its switch above.
+                        if section_group(&s.title).is_some_and(|g| this.extra.home_hides_group(g.key)) {
                             continue;
                         }
                         let norm = name.trim().to_lowercase();
@@ -183,7 +256,7 @@ impl Desk {
                         rows.push((key(s).into(), name.into()));
                     }
                     for gone in &this.extra.home_hidden {
-                        if section_group(&gone.1).is_some() {
+                        if section_group(&gone.1).is_some_and(|g| this.extra.home_hides_group(g.key)) {
                             continue;
                         }
                         let norm = gone.1.trim().to_lowercase();
@@ -219,18 +292,44 @@ impl Desk {
                         }
                     }
                     if let Some((a, b)) = to {
-                        rows.swap(a, b);
-                        this.extra.home_order = rows.into_iter().map(|r| r.0).collect();
+                        let order = arrange(&h.sections, &this.extra.home_order).iter().map(|(s, _)| key(s).to_owned()).collect();
+                        this.extra.home_order = swapped(order, &rows[a].0, &rows[b].0);
                         this.save()
+                    }
+                    if !(this.extra.home_hidden_cards.is_empty() && this.extra.home_hidden_artists.is_empty()) {
+                        let hdr = row(ui, 24.);
+                        text(ui, hdr, tr("Hidden from Home"), 12., Weight::Bold, accent_color().lerp(WHITE, 0.45));
+                        let mut back = None;
+                        let cards = this.extra.home_hidden_cards.iter().map(|(_, name)| name.clone());
+                        let names: Vec<String> = cards.chain(this.extra.home_hidden_artists.iter().cloned()).collect();
+                        for (n, name) in names.iter().enumerate() {
+                            let w = button_width(ui, tr("Show again"), 13., 34., 96.);
+                            let b = this.setting_with(ui, name, w);
+                            if pill(ui, ("home-unhide", n), sub(b, 0., 2., w, 32.), tr("Show again"), None, false) {
+                                back = Some(n);
+                            }
+                        }
+                        if let Some(n) = back {
+                            match n.checked_sub(this.extra.home_hidden_cards.len()) {
+                                Some(artist) => drop(this.extra.home_hidden_artists.remove(artist)),
+                                None => drop(this.extra.home_hidden_cards.remove(n)),
+                            }
+                            this.save()
+                        }
+                        ui.space(6.);
                     }
                     if !(this.extra.home_order.is_empty()
                         && this.extra.home_hidden.is_empty()
-                        && this.extra.home_hidden_groups.is_empty())
+                        && this.extra.home_hidden_groups.is_empty()
+                        && this.extra.home_hidden_cards.is_empty()
+                        && this.extra.home_hidden_artists.is_empty())
                         && action(ui, tr("Reset"), Icon::Repeat, false)
                     {
                         this.extra.home_order.clear();
                         this.extra.home_hidden.clear();
                         this.extra.home_hidden_groups.clear();
+                        this.extra.home_hidden_cards.clear();
+                        this.extra.home_hidden_artists.clear();
                         this.save()
                     }
                 });
@@ -300,5 +399,33 @@ mod tests {
         assert_eq!(names(&saved, &h), ["grid", "Recently played", "Made For Angel"]);
         assert_eq!(saved.track_columns, e.track_columns);
         assert_eq!(saved.track_columns.visible_count(), 2);
+    }
+
+    #[test]
+    fn hidden_cards_and_artists_stay_off() {
+        let card = |uri: &str, title: &str, subtitle: &str| Card {
+            uri: uri.into(), kind: EntityKind::Album, title: title.into(), subtitle: subtitle.into(),
+            art: Default::default(), color: None, round: false, track: None,
+        };
+        let cards = [
+            card("spotify:album:1", "One", "Ada · Single · 2026-01-02"),
+            card("spotify:album:2", "Two", "2026-01-02 · Bob, Ada"),
+            card("spotify:album:3", "Three", "Cleo"),
+            card("spotify:artist:4", "Ada", "Artist"),
+            card("spotify:playlist:5", "Mix", "Ada"),
+        ];
+        let mut e = Extras::default();
+        assert_eq!(e.home_visible(&cards).len(), 5);
+        e.hide_artist_from_home("Ada".into());
+        assert_eq!(e.home_visible(&cards).iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["Three", "Mix"]);
+        e.hide_from_home("spotify:playlist:5".into(), "Mix".into());
+        assert_eq!(e.home_visible(&cards).len(), 1);
+    }
+
+    #[test]
+    fn moving_swaps_two_sections_and_keeps_the_rest() {
+        let order = ["a", "b", "c", "d"].map(String::from).to_vec();
+        assert_eq!(swapped(order.clone(), "a", "c"), ["c", "b", "a", "d"]);
+        assert_eq!(swapped(order.clone(), "a", "gone"), order);
     }
 }

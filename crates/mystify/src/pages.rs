@@ -1739,10 +1739,8 @@ impl Desk {
         if id.is_empty() {
             self.releases_seen();
         }
-        if id.is_empty() && !self.favorite_artists().is_empty() {
-            let favorites = self.favorite_artists().to_vec();
-            self.shelf_strip(ui, tr("Favorite artists"), &favorites);
-            ui.space(12.);
+        if id.is_empty() {
+            self.ensure_recommendations();
         }
         let Some(h) = h else { return self.pending(ui, route) };
         if h.sections.is_empty() {
@@ -1801,19 +1799,29 @@ impl Desk {
         let sections = self.extra.home_sections(h);
         let mut first = 0;
         for (n, (s, grid)) in sections.into_iter().enumerate() {
+            let cards = self.extra.home_visible(&s.cards);
             if !grid {
-                self.shelf_strip(ui, &s.title, &s.cards);
+                if own_sections::is_recommendations(s) {
+                    let label = if self.v.own.recommending() { tr("Loading…") } else { tr("Refresh") };
+                    let note = tf("Based on {song}", &[("song", &s.subtitle)]);
+                    if self.shelf_strip_button(ui, &s.title, Some(&note), &cards, label) {
+                        self.refresh_recommendations(true);
+                    }
+                } else {
+                    self.shelf_strip(ui, &s.title, &cards);
+                }
                 continue;
             }
             if n > 0 {
                 ui.space(20.);
             }
             let cols = if css::terminal() && ui.available_width() > 700. { 4 } else { columns(ui) };
-            let n = s.cards.len();
-            let n = if n > cols { n - n % cols } else { n };
+            let n = cards.len();
+            // Full rows only, unless the listener hid some: then none of the rest may go with them.
+            let n = if n > cols && n == s.cards.len() { n - n % cols } else { n };
             let (cells_h, between) = if css::terminal() { (44., 8.) } else if css::spotify() { (58., 12.) } else { (ENTRY, 12.) };
             for (i, b) in cells(ui, n, cols, vec2(between, 8.), cells_h) {
-                let c = &s.cards[i];
+                let c = &cards[i];
                 self.entry(ui, first + i, b, c, self.audio.is_context_active(&c.uri))
             }
             first += n;
@@ -2441,14 +2449,31 @@ impl Desk {
         let rest = if css::spotify() { 0. } else { 6. };
         let bleed = (x - clip.left() - rest, clip.right() - x - ui.available_width() - rest);
         ui.spacing = 8.;
-        let near = self.strip(ui, title, subtitle, cards, self.look.card, bleed);
+        let near = self.strip(ui, title, subtitle, cards, self.look.card, bleed, None).0;
         ui.spacing = 0.;
         near
+    }
+    /// A shelf with a button beside "Show all". Returns whether it was pressed.
+    fn shelf_strip_button(&mut self, ui: &mut Ui, title: &str, subtitle: Option<&str>, cards: &[Card], button: &str) -> bool {
+        if cards.is_empty() {
+            return false;
+        }
+        ui.space(17.);
+        let (x, clip) = (ui.next_pos().x, ui.clip);
+        let rest = if css::spotify() { 0. } else { 6. };
+        let bleed = (x - clip.left() - rest, clip.right() - x - ui.available_width() - rest);
+        ui.spacing = 8.;
+        let pressed = self.strip(ui, title, subtitle, cards, self.look.card, bleed, Some(button)).1;
+        ui.spacing = 0.;
+        pressed
     }
     /// Opens all cards of a shelf on their own page.
     fn open_cards_page(&mut self, ctx: &mut Context, title: &str, subtitle: Option<&str>, cards: &[Card]) {
         self.v.card_seq = self.v.card_seq.wrapping_add(1);
         let route = Route::Cards(format!("cards-{}", self.v.card_seq));
+        if matches!(self.route, Route::Home(_)) {
+            self.v.home_cards.insert(route.clone());
+        }
         self.pages.insert(
             route.clone(),
             Arc::new(Page::Cards(CardPage {
@@ -2464,7 +2489,7 @@ impl Desk {
         self.releases_seen();
         ui.spacing = 0.;
         let head = row(ui, 38.);
-        let refresh_w = button_width(ui, tr("Refresh"), 13., 34., 96.);
+        let refresh_w = button_width(ui, tr("Refresh"), 13., 56., 112.);
         text(
             ui,
             sub(head, 0., 0., (head.width() - refresh_w - 8.).max(80.), 38.),
@@ -2504,8 +2529,8 @@ impl Desk {
             x += cw + 8.;
         }
         ui.space(16.);
-        let filtered: Vec<&Card> = p
-            .cards
+        let shown = self.extra.home_visible(&p.cards);
+        let filtered: Vec<&Card> = shown
             .iter()
             .filter(|c| match self.v.releases_filter {
                 1 => {
@@ -2551,7 +2576,8 @@ impl Desk {
             text(ui, sub, &p.subtitle, 12.5, Weight::Regular, MUTED);
         }
         ui.space(20.);
-        if p.cards.is_empty() {
+        let cards = if self.v.home_cards.contains(&self.route) { self.extra.home_visible(&p.cards) } else { p.cards.as_slice().into() };
+        if cards.is_empty() {
             return;
         }
         let gap = self.look.space.max(16.);
@@ -2559,8 +2585,8 @@ impl Desk {
         let cols = ((w + gap) / (self.look.card + gap)).floor().max(2.) as usize;
         let cell_w = ((w - gap * (cols.saturating_sub(1)) as f32) / cols as f32).max(80.);
         let tile_h = cell_w + 46.;
-        for (i, b) in cells(ui, p.cards.len(), cols, vec2(gap, gap + 10.), tile_h) {
-            let c = &p.cards[i];
+        for (i, b) in cells(ui, cards.len(), cols, vec2(gap, gap + 10.), tile_h) {
+            let c = &cards[i];
             self.tile(ui, ("cards-page", i), b, c, self.card_target(c));
         }
         ui.space(28.);
@@ -2665,7 +2691,8 @@ impl Desk {
     }
     /// A titled row of tiles that scrolls sideways. `bleed` lets it run past the column on both sides.
     /// Returns whether the row is scrolled all the way to its end.
-    fn strip(&mut self, ui: &mut Ui, title: &str, subtitle: Option<&str>, cards: &[Card], w: f32, bleed: (f32, f32)) -> bool {
+    #[allow(clippy::too_many_arguments)]
+    fn strip(&mut self, ui: &mut Ui, title: &str, subtitle: Option<&str>, cards: &[Card], w: f32, bleed: (f32, f32), button: Option<&str>) -> (bool, bool) {
         let gap = self.look.space;
         // Tiles there light up a little past their edge.
         let pad = if css::spotify() { 9. } else { 0. };
@@ -2673,12 +2700,13 @@ impl Desk {
         let head = row(ui, head_h);
         let a = row(ui, w + 50. + pad * 2.);
         if !head.union(a).intersects(&ui.clip) {
-            return false;
+            return (false, false);
         }
         let mut near = false;
-        text(ui, sub(head, 0., 0., head.width() - 96., 32.), &css::cased(tr(title)), section_size(), Weight::Bold, WHITE);
+        let button_w = button.map_or(0., |label| button_width(ui, label, 13., 56., 112.));
+        text(ui, sub(head, 0., 0., head.width() - 96. - button_w, 32.), &css::cased(tr(title)), section_size(), Weight::Bold, WHITE);
         if let Some(note) = subtitle {
-            text(ui, sub(head, 0., 28., head.width() - 96., 20.), note, 11.5, Weight::Regular, MUTED);
+            text(ui, sub(head, 0., 28., head.width() - 96. - button_w, 20.), note, 11.5, Weight::Regular, MUTED);
         }
         let all_label = tr("Show all");
         let all_w = ui.ctx.measure(all_label, 12.5, Weight::Semibold).x + 12.;
@@ -2689,6 +2717,10 @@ impl Desk {
         if all_hit.clicked() {
             open_all = true;
         }
+        let pressed = button.is_some_and(|label| {
+            let b = sub(head, head.width() - all_w - button_w - 12., if subtitle.is_some() { 10. } else { 2. }, button_w, 32.);
+            pill(ui, ("strip-button", title), b, label, Some(Icon::Repeat), false)
+        });
         let content = cards.len() as f32 * (w + gap) - gap;
         let view = rect(a.left() - bleed.0, a.top(), a.width() + bleed.0 + bleed.1, a.height());
         let max = (content - a.width()).max(0.);
@@ -2742,7 +2774,7 @@ impl Desk {
         if open_all {
             self.open_cards_page(ui.ctx, title, subtitle, cards);
         }
-        near
+        (near, pressed)
     }
     /// The pointer is over `a` and nothing floats in between, whichever widget inside takes the press.
     pub fn over(&self, ui: &Ui, a: Rect) -> bool {

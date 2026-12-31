@@ -1454,5 +1454,11 @@
  "queued": "eingereiht",
  "skips": "übersprungen",
  "{count} duplicate": "{count} Duplikat",
- "{song} · {playlist}": "{song} · {playlist}"
+ "{song} · {playlist}": "{song} · {playlist}",
+ "Don't show on Home": "Nicht auf der Startseite zeigen",
+ "Hide {name}": "{name} ausblenden",
+ "Hidden from Home": "Von der Startseite ausgeblendet",
+ "Show again": "Wieder anzeigen",
+ "Recommendations": "Empfehlungen",
+ "Based on {song}": "Basierend auf {song}"
 }

@@ -31,6 +31,19 @@ fn forgotten(liked: &[Track], played: &HashSet<&str>, today: i64) -> Vec<Card> {
     old.into_iter().take(FORGOTTEN).map(as_card).collect()
 }
 
+pub fn is_recommendations(s: &HomeSection) -> bool {
+    s.uri.strip_prefix(OWN) == Some("recommended")
+}
+
+/// One of the songs heard lately, and another one than the last time when there is a choice.
+fn pick_seed(songs: &[(String, String)], last: &str, chance: u64) -> Option<(String, String)> {
+    let others: Vec<_> = songs.iter().filter(|s| s.0 != last).collect();
+    if others.is_empty() {
+        return songs.first().cloned();
+    }
+    Some(others[chance as usize % others.len()].clone())
+}
+
 fn section(id: &str, title: &str, cards: Vec<Card>) -> HomeSection {
     HomeSection { uri: format!("{OWN}{id}"), title: title.into(), subtitle: String::new(), cards }
 }
@@ -42,6 +55,15 @@ pub struct OwnSections {
     fresh: HashSet<String>,
     /// The listener has not been shown them.
     unseen: bool,
+    /// Songs like one that was heard, and that one: URI and title.
+    recommended: Vec<Card>,
+    seed: (String, String),
+    /// The song being asked about, while the answer is on its way.
+    asking: Option<(String, String)>,
+    sequence: u64,
+    failed: Option<Instant>,
+    /// The listener pressed the button, so a failure is worth telling.
+    by_hand: bool,
 }
 
 impl OwnSections {
@@ -50,6 +72,9 @@ impl OwnSections {
     }
     pub fn has_unseen(&self) -> bool {
         self.unseen
+    }
+    pub fn recommending(&self) -> bool {
+        self.asking.is_some()
     }
     /// `seen` is `None` the first time, when everything would count as new.
     fn compare(&mut self, seen: Option<&[String]>, releases: &[Card]) {
@@ -80,6 +105,68 @@ impl Desk {
         forgotten(&welcome, &played, today)
     }
 
+    /// What the recommendations can start from: songs heard lately, or else liked ones.
+    fn seeds(&self) -> Vec<(String, String)> {
+        let welcome = |t: &&Track| !self.track_blocked(t) && !self.snoozed(t);
+        let mut songs = self.v.listening.recent_songs(30);
+        if songs.is_empty() {
+            if let Some(t) = self.audio.now_playing.as_ref().filter(|t| t.uri.starts_with("spotify:track:")) {
+                songs.push((t.uri.clone(), t.title.clone()));
+            }
+        }
+        if songs.is_empty() {
+            if let Some(Page::List(liked)) = self.pages.get(&Route::item(LIKED)).map(AsRef::as_ref) {
+                songs.extend(liked.tracks.iter().filter(welcome).filter(|t| t.uri.starts_with("spotify:track:")).take(30).map(|t| (t.uri.clone(), t.title.clone())));
+            }
+        }
+        songs
+    }
+
+    /// Asks once, and again a while after it did not work.
+    pub(crate) fn ensure_recommendations(&mut self) {
+        let own = &self.v.own;
+        if own.recommended.is_empty() && own.failed.is_none_or(|at| at.elapsed() > Duration::from_secs(60)) {
+            self.refresh_recommendations(false);
+        }
+    }
+
+    pub(crate) fn refresh_recommendations(&mut self, by_hand: bool) {
+        if self.v.own.recommending() {
+            return;
+        }
+        let Some(seed) = pick_seed(&self.seeds(), &self.v.own.seed.0, session::now_ms()) else { return };
+        self.v.own.sequence += 1;
+        self.v.own.by_hand = by_hand;
+        self.jobs.home_recommendations(seed.0.clone(), self.v.own.sequence);
+        self.v.own.asking = Some(seed);
+    }
+
+    pub(crate) fn recommendations_loaded(&mut self, ctx: &mut Context, sequence: u64, result: Result<Vec<Track>, ()>) {
+        if sequence != self.v.own.sequence {
+            return;
+        }
+        let Some(seed) = self.v.own.asking.take() else { return };
+        let mut known = HashSet::new();
+        let cards: Vec<Card> = result
+            .unwrap_or_default()
+            .iter()
+            .filter(|t| t.playable && t.uri != seed.0 && !self.track_blocked(t) && !self.snoozed(t) && known.insert(t.uri.clone()))
+            .map(as_card)
+            .filter(|c| self.extra.home_shows(c))
+            .collect();
+        if cards.is_empty() {
+            self.v.own.failed = Some(Instant::now());
+            if self.v.own.by_hand {
+                ctx.toast(Some(Icon::Warning), tr("Couldn't load recommendations. Try Refresh."));
+            }
+            return;
+        }
+        self.v.own.failed = None;
+        self.v.own.recommended = cards;
+        self.v.own.seed = seed;
+        self.place_own_sections();
+    }
+
     /// Called when a page has arrived that the sections are made of or stand on.
     pub(crate) fn own_sections(&mut self, arrived: &Route) {
         match arrived {
@@ -101,7 +188,12 @@ impl Desk {
     }
 
     pub(crate) fn place_own_sections(&mut self) {
+        let mut recommended = section("recommended", "Recommendations", self.v.own.recommended.clone());
+        // Only the song: the words around it are added when drawn, in the language of then.
+        recommended.subtitle = self.v.own.seed.1.clone();
         let sections = [
+            section("favorites", "Favorite artists", self.favorite_artists().to_vec()),
+            recommended,
             section("new-releases", "New releases", self.releases().to_vec()),
             section("forgotten", "Forgotten favorites", self.forgotten_favorites()),
         ];
@@ -184,5 +276,15 @@ mod tests {
         assert!(!own.unseen);
         own.compare(Some(&["a".into()]), &[card("b"), card("a")]);
         assert!(own.unseen && own.is_fresh("b") && !own.is_fresh("a"));
+    }
+
+    #[test]
+    fn refreshing_starts_from_another_song() {
+        let songs = [("a".to_owned(), "A".to_owned()), ("b".to_owned(), "B".to_owned())];
+        for chance in 0..4 {
+            assert_eq!(pick_seed(&songs, "a", chance).unwrap().0, "b");
+        }
+        assert_eq!(pick_seed(&songs[..1], "a", 3).unwrap().0, "a");
+        assert_eq!(pick_seed(&[], "a", 1), None);
     }
 }

@@ -58,6 +58,7 @@ pub enum Event {
     Discover(u64, Result<Vec<Track>, &'static str>),
     Radio(String, String, u64, Result<Vec<Track>, &'static str>),
     PlaylistRecommendations(String, u64, Result<Vec<Track>, ()>),
+    HomeRecommendations(u64, Result<Vec<Track>, ()>),
     LibraryFolder(String, u64, Result<Vec<LibraryItem>, &'static str>),
     Credits(String, Result<TrackCredits, &'static str>),
     Readings(String, Vec<mystify_core::readings::LineReading>),
@@ -1032,6 +1033,13 @@ impl Jobs {
         tokio::spawn(async move {
             let result = j.similar(&playlist_uri, seed).await.map_err(|_| ());
             j.send(Event::PlaylistRecommendations(playlist_uri, seq, result));
+        });
+    }
+    pub fn home_recommendations(&self, seed: String, seq: u64) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let result = j.similar(&seed, seed.clone()).await.map_err(|_| ());
+            j.send(Event::HomeRecommendations(seq, result));
         });
     }
     pub fn library_folder(&self, folder: String, request: u64) {
